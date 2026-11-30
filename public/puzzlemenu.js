@@ -81,6 +81,7 @@ window.PuzzleMenu = (function () {
       const content = make(i);
       clip.appendChild(content); shadow.appendChild(clip); host.appendChild(shadow);
       const pc = { i, shadow, clip, content, dx: 0, dy: 0 };
+      pc.g = new Set([pc]); // группа: куски, склеенные между собой не на своём месте, двигаются вместе
       P.pieces.push(pc);
       bindDrag(P, pc);
     }
@@ -122,6 +123,45 @@ window.PuzzleMenu = (function () {
   }
 
   const NO_DRAG = 'button, input, select, textarea, a, label, canvas, img, .tile, [data-nodrag]';
+  const SNAP = 22, HOME = 26;
+  const single = (pc) => { pc.g = new Set([pc]); };
+  // соседи кусочка по сетке пазла
+  function neighbors(P, pc) {
+    const c = pc.i % P.cols, r = (pc.i / P.cols) | 0, out = [];
+    if (c > 0) out.push(P.pieces[pc.i - 1]);
+    if (c < P.cols - 1) out.push(P.pieces[pc.i + 1]);
+    if (r > 0) out.push(P.pieces[pc.i - P.cols]);
+    if (r < P.rows - 1) out.push(P.pieces[pc.i + P.cols]);
+    return out;
+  }
+  // Стыковка после того, как отпустили группу G.
+  // У кусков в правильном взаимном положении одинаковый сдвиг (dx, dy), поэтому сравниваем сдвиги.
+  function settle(P, G) {
+    let snapped = false;
+    for (let guard = 0; guard < 50; guard++) {
+      let joined = false;
+      outer: for (const m of G) for (const n of neighbors(P, m)) {
+        if (G.has(n)) continue;
+        if (Math.abs(n.dx - m.dx) >= SNAP || Math.abs(n.dy - m.dy) >= SNAP) continue;
+        if (!n.dx && !n.dy) {
+          // сосед стоит на своём месте: вся группа встаёт на свои места и распадается на отдельные куски
+          for (const x of G) { place(x, 0, 0, true); single(x); }
+          knock(P.opt.big); return;
+        }
+        // склеиваем с группой соседа там, где она лежит
+        const ddx = n.dx - m.dx, ddy = n.dy - m.dy;
+        for (const x of G) place(x, x.dx + ddx, x.dy + ddy, true);
+        for (const x of n.g) G.add(x);
+        for (const x of G) x.g = G;
+        snapped = joined = true;
+        break outer;
+      }
+      if (!joined) break;
+    }
+    const a = [...G][0];
+    if (Math.abs(a.dx) < HOME && Math.abs(a.dy) < HOME) { for (const x of G) { place(x, 0, 0, true); single(x); } snapped = true; }
+    if (snapped) knock(P.opt.big);
+  }
   function bindDrag(P, pc) {
     const el = pc.clip;
     el.addEventListener('pointerdown', (e) => {
@@ -130,7 +170,8 @@ window.PuzzleMenu = (function () {
       if (!P.opt.dragAll && e.target.closest(NO_DRAG)) return;
       // у целиком перетаскиваемых пазлов не даём браузеру начать выделение текста или своё перетаскивание
       if (P.opt.dragAll) e.preventDefault();
-      const sx = e.clientX, sy = e.clientY, ox = pc.dx, oy = pc.dy;
+      const sx = e.clientX, sy = e.clientY;
+      const G = pc.g, start = [...G].map((x) => [x, x.dx, x.dy]);
       let moving = false;
       const move = (ev) => {
         const mx = ev.clientX - sx, my = ev.clientY - sy;
@@ -138,20 +179,20 @@ window.PuzzleMenu = (function () {
           if (Math.hypot(mx, my) < 5) return;
           moving = true;
           try { el.setPointerCapture(e.pointerId); } catch (err) {}
-          pc.shadow.style.zIndex = ++zTop; pc.shadow.classList.add('drag');
+          const z = ++zTop;
+          for (const x of G) { x.shadow.style.zIndex = z; x.shadow.classList.add('drag'); }
           P.host.classList.add('pz-broken');
           document.body.classList.add('pz-dragging');
         }
         ev.preventDefault();
-        place(pc, ox + mx, oy + my, false);
+        for (const [x, ox, oy] of start) place(x, ox + mx, oy + my, false);
       };
       const up = (ev) => {
         el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
         document.body.classList.remove('pz-dragging');
         if (!moving) { if (P.opt.onClick && atHome(P)) P.opt.onClick(P, ev); return; }
-        pc.shadow.classList.remove('drag');
-        // рядом со своим местом — защёлкивается
-        if (Math.abs(pc.dx) < 26 && Math.abs(pc.dy) < 26) { place(pc, 0, 0, true); knock(P.opt.big); }
+        for (const x of G) x.shadow.classList.remove('drag');
+        settle(P, G);
         checkDone(P);
       };
       el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
@@ -164,13 +205,13 @@ window.PuzzleMenu = (function () {
     for (const pc of P.pieces) {
       const tx = 40 + Math.random() * (vw - 80), ty = 40 + Math.random() * (vh - 80);
       place(pc, Math.round(tx - (r.left + pc.home.cx)), Math.round(ty - (r.top + pc.home.cy)), true);
-      pc.shadow.style.zIndex = ++zTop;
+      pc.shadow.style.zIndex = ++zTop; single(pc);
     }
     P.scattered = true; P.wasBroken = true; P.host.classList.add('pz-broken');
     knock(true);
   }
   function assemble(P) {
-    P.pieces.forEach((pc, k) => setTimeout(() => place(pc, 0, 0, true), k * 30));
+    P.pieces.forEach((pc, k) => { single(pc); setTimeout(() => place(pc, 0, 0, true), k * 30); });
     setTimeout(() => { knock(P.opt.big); checkDone(P); }, P.pieces.length * 30 + 300);
   }
 

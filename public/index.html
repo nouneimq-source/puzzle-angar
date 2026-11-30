@@ -36,8 +36,7 @@
   /* три колонки: пасхалки по бокам, по центру заголовок и окно создания */
   .stage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 760px) minmax(0, 1fr); gap: 28px; padding-top: 30px; padding-bottom: 56px; }
   .stage > main { grid-column: 2; display: grid; gap: 26px; align-content: start; min-width: 0; }
-  .eggs { position: relative; display: grid; align-content: start; justify-items: center; gap: 40px; padding-top: 40px; }
-  @media (max-width: 1180px) { .stage { grid-template-columns: minmax(0, 1fr); } .stage > main { grid-column: 1; } .eggs { display: none; } }
+  @media (max-width: 1180px) { .stage { grid-template-columns: minmax(0, 1fr); } .stage > main { grid-column: 1; } }
 
   /* куски пазлов меню */
   html, body { overflow-x: clip; }
@@ -61,14 +60,6 @@
   .title-art .t2 { display: flex; align-items: center; gap: 16px; margin-top: 10px; font: 900 clamp(26px, 4.6vw, 54px)/1 var(--font-display); color: var(--fg); letter-spacing: .02em; }
   .title-art .t2 svg { width: clamp(34px, 5vw, 58px); height: auto; flex: none; }
 
-  /* пасхалка: значок Discord из девяти кусочков */
-  .egg { width: 150px; }
-  .egg-art { width: 150px; height: 150px; border-radius: 30px; background: #5865f2; display: grid; place-items: center; align-content: center; gap: 6px; color: #fff; user-select: none; }
-  .egg-art svg { width: 78px; height: 60px; }
-  .egg-art b { font: 800 14px var(--font-body); letter-spacing: .02em; }
-  .egg.glow .pz-shadow { animation: eggGlow 1.2s ease-out; }
-  @keyframes eggGlow { 0% { filter: drop-shadow(0 0 0 #a9cf72); } 30% { filter: drop-shadow(0 0 18px #a9cf72); } 100% { filter: drop-shadow(0 0 .6px #000c); } }
-  .egg-note { font-size: 12px; color: var(--muted); text-align: center; max-width: 170px; min-height: 1.3em; }
   /* верстак: панель из крашеного металла с заклёпками в углах */
   .card { position: relative; background: linear-gradient(var(--panel), var(--bg-2)); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
   .card::before { content: ""; position: absolute; inset: 7px; pointer-events: none; background:
@@ -171,12 +162,10 @@
 </div>
 <div class="hazard"></div>
 <div class="wrap stage">
-  <aside class="eggs" id="eggs-left"></aside>
   <main>
     <div class="pz-drag" id="title-puzzle" aria-label="Пазлы. Ангар"></div>
     <div class="card-host" id="card-puzzle"></div>
   </main>
-  <aside class="eggs" id="eggs-right"></aside>
 </div>
 
 <template id="title-tpl">
@@ -186,13 +175,6 @@
   </div>
 </template>
 
-<!-- свой значок: облачко чата в цвете Discord (не их логотип) -->
-<template id="egg-discord-tpl">
-  <div class="egg-art" aria-hidden="true">
-    <svg viewBox="0 0 78 60"><path d="M10 6h58a8 8 0 0 1 8 8v26a8 8 0 0 1-8 8H34l-14 11v-11H10a8 8 0 0 1-8-8V14a8 8 0 0 1 8-8z" fill="#fff"/><circle cx="26" cy="27" r="5" fill="#5865f2"/><circle cx="39" cy="27" r="5" fill="#5865f2"/><circle cx="52" cy="27" r="5" fill="#5865f2"/></svg>
-    <b>Discord</b>
-  </div>
-</template>
 
 <template id="card-tpl">
     <div class="card">

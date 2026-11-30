@@ -307,16 +307,6 @@
   PuzzleMenu.create($('title-puzzle'), () => $('title-tpl').content.firstElementChild.cloneNode(true), {
     cols: 6, rows: 2, seed: 17, dragAll: true, dblScatter: true, onAssembled: () => PuzzleMenu.chime(),
   });
-  // пасхалка: значок Discord из 9 кусочков. Ссылку на сервер вписать сюда.
-  const DISCORD_URL = '';
-  const eggHost = mk('div', 'egg pz-drag'); const eggNote = mk('div', 'egg-note');
-  $('eggs-left').append(eggHost, eggNote);
-  PuzzleMenu.create(eggHost, () => $('egg-discord-tpl').content.firstElementChild.cloneNode(true), {
-    cols: 3, rows: 3, seed: 5, tab: 7, dragAll: true, dblScatter: true,
-    onClick: () => { if (DISCORD_URL) open(DISCORD_URL, '_blank', 'noopener'); else eggNote.textContent = 'Сервер в Discord скоро откроется'; },
-    onAssembled: () => { PuzzleMenu.chime(); eggHost.classList.remove('glow'); void eggHost.offsetWidth; eggHost.classList.add('glow'); eggNote.textContent = 'Собрал! Пасхалка найдена'; },
-  });
-
   // плитки рисуем после первой отрисовки страницы
   requestAnimationFrame(() => setTimeout(buildTiles, 30));
 })();
