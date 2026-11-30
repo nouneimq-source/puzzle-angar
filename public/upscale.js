@@ -1,10 +1,10 @@
-// Улучшение фото до 4K нейросетью прямо в браузере.
+// Улучшение фото до 2K нейросетью прямо в браузере.
 // Модель ESRGAN-medium (RDN, UpscalerJS, MIT) на TensorFlow.js. Всё лежит на нашем сервере,
 // поэтому работает и через VPN/фильтры. Картинка никуда не отправляется до создания комнаты.
 (function () {
   const TF_URL = '/vendor/tf-4.22.0.min.js';
   const MODEL_URL = (s) => `/models/esrgan-medium-1.0.0/x${s}/model.json`;
-  const TARGET = 3840; // длинная сторона 4K UHD
+  const TARGET = 2048; // длинная сторона 2K
   const TILE = 128;    // кусок, который за раз подаётся в сеть (как при обучении)
   const PAD = 8;       // перекрытие, чтобы не было швов между кусками
 
@@ -93,7 +93,7 @@
   // img: картинка или canvas размером w×h. onProgress(0..1, текст). isCancelled() -> bool.
   async function run(img, w, h, onProgress, isCancelled) {
     const p = plan(w, h);
-    if (!p) throw new Error('картинка уже 4K');
+    if (!p) throw new Error('картинка уже 2K');
     const say = (f, t) => onProgress && onProgress(f, t);
 
     say(0, 'Загружаем нейросеть…');
@@ -119,7 +119,7 @@
       cur = next;
     }
 
-    // доводим до ровно 4K по длинной стороне
+    // доводим ровно до 2K по длинной стороне
     if (cur.width === p.ow && cur.height === p.oh) return cur;
     const result = document.createElement('canvas'); result.width = p.ow; result.height = p.oh;
     const rctx = result.getContext('2d'); rctx.imageSmoothingQuality = 'high';

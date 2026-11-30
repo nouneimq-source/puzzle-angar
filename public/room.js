@@ -4,16 +4,19 @@
   const fmt = (n) => n.toLocaleString('ru-RU');
   const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
   const roomId = location.pathname.split('/')[2];
+  // секретный ключ этого браузера: по нему сервер узнаёт хоста после перезахода
+  let uid = store.get('pa_uid');
+  if (!/^[a-f0-9]{32}$/.test(uid || '')) { uid = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''); store.set('pa_uid', uid); }
 
-  const PCOL = ['#ffb51f', '#4cc9f0', '#f72585', '#7ae582', '#b388ff', '#ff7b54', '#00f5d4', '#ffd6e0', '#e9ff70', '#5e9eff', '#ff4d6d', '#c0fdfb'];
+  const PCOL = ['#b8dc7e', '#4cc9f0', '#f72585', '#7ae582', '#b388ff', '#ff7b54', '#00f5d4', '#ffd6e0', '#e9ff70', '#5e9eff', '#ff4d6d', '#c0fdfb'];
   const hex2rgb = (h) => [parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255];
   const BGS = [
-    { name: 'Графит', bg: '#1b1f24', board: '#23282f' },
+    { name: 'Ангар', bg: '#121a15', board: '#1a251e' },
+    { name: 'Бетон', bg: '#3a3d3a', board: '#454944' },
     { name: 'Сукно', bg: '#173326', board: '#1e3f30' },
     { name: 'Фанера', bg: '#7a5a3a', board: '#8a6844' },
     { name: 'Бумага', bg: '#e7e3da', board: '#d9d4c8' },
     { name: 'Ночь', bg: '#05060a', board: '#0e1118' },
-    { name: 'Сигнал', bg: '#3a2a05', board: '#4a3608' },
   ];
 
   // ---------- состояние ----------
@@ -28,7 +31,15 @@
   let stats = {};
   let edgeMode = false, ghost = false;
   let bgIdx = +(store.get('pa_bg') || 0) % BGS.length;
-  let sound = store.get('pa_sound') !== '0';
+  // настройки: громкость тихая по умолчанию, остальное включено
+  const S = {
+    vol: store.get('pa_vol') === null ? 0.35 : Math.max(0, Math.min(1, +store.get('pa_vol') || 0)),
+    others: store.get('pa_snd_others') !== '0',
+    cursors: store.get('pa_cursors') !== '0',
+    names: store.get('pa_names') !== '0',
+    chatToasts: store.get('pa_chat_toasts') !== '0',
+  };
+  let myRole, maxPlayers = 0;
   let dLo = Infinity, dHi = -1, needs = true, fullUpload = true;
 
   // ---------- WebGL (WebGL2, а на старых устройствах — WebGL1) ----------
@@ -316,7 +327,7 @@
   // Связь: сначала WebSocket; если сеть (VPN, прокси, фильтр) его не пропускает — обычные HTTP-запросы
   let mode = 'ws', wsFails = 0, poll = null;
   function connect() { if (mode === 'ws') connectWS(); else connectPoll(); }
-  function onOpen() { connected = true; $('conn').hidden = true; send({ t: 'hello', name: myName }); }
+  function onOpen() { connected = true; $('conn').hidden = true; send({ t: 'hello', name: myName, uid }); }
   function onLost() {
     connected = false; dragging = null;
     if (deleted) return;
@@ -411,8 +422,11 @@
         break;
       }
       case 'cursor': { const c = cursors.get(m.id) || { x: m.x, y: m.y }; c.tx = m.x; c.ty = m.y; c.t = performance.now(); cursors.set(m.id, c); needs = true; break; }
-      case 'ping': pings.push({ x: m.x, y: m.y, id: m.id, t: performance.now() }); needs = true; if (m.id !== me) beep(880, 0.08); break;
+      case 'ping': pings.push({ x: m.x, y: m.y, id: m.id, t: performance.now() }); needs = true; sfx.ping(m.id === me); break;
       case 'chat': addMsg(m); break;
+      case 'room': maxPlayers = m.max || 0; renderPeople(); break;
+      case 'sysme': toast(m.text); break;
+      case 'kicked': deleted = true; $('load-text').textContent = `${m.by} выгнал тебя из комнаты. Вернуться можно через 10 минут.`; $('ov-load').hidden = false; break;
       case 'sys': addSys(m.text); break;
       case 'done': stats = m.stats || stats; celebrate(); break;
       case 'deleted': deleted = true; $('load-text').textContent = 'Комнату удалили.'; $('ov-load').hidden = false; break;
@@ -443,27 +457,37 @@
       toBottom(into);
       fin.flash = true; writeGroup(fin);
       setTimeout(() => { if (groups.get(into) === fin) { fin.flash = false; writeGroup(fin); } }, 260);
-      if (m.by === me) lockSound(); else if (players.get(m.by)) lockSound(0.35);
+      sfx.lock(m.by === me);
       updateProgress();
     } else if (m.merges.length) {
       toTop(into);
       fin.flash = true; writeGroup(fin);
       setTimeout(() => { if (groups.get(into) === fin) { fin.flash = false; writeGroup(fin); } }, 260);
-      if (m.by === me) click(); else { const pl = players.get(m.by); if (pl) click(0.35); }
+      sfx.snap(m.by === me);
       updateProgress();
     } else writeGroup(fin);
   }
 
   // ---------- игроки ----------
+  const ROLE = { owner: 'Главный хост', cohost: 'Хост' };
   function setPlayers(list) {
     players.clear();
     for (const p of list) players.set(p.id, p);
     for (const id of [...cursors.keys()]) if (!players.has(id)) cursors.delete(id);
+    const mine = players.get(me);
+    const was = myRole;
+    myRole = mine ? mine.role || null : (myRole === undefined ? undefined : null);
+    $('arrange').hidden = !myRole;
+    if (was !== undefined && was !== myRole) {
+      if (myRole === 'owner') toast('Теперь ты главный хост комнаты');
+      else if (myRole === 'cohost' && !was) toast('Тебя сделали хостом комнаты');
+      else if (!myRole && was) toast('Ты больше не хост');
+    }
     const box = $('avatars'); box.innerHTML = '';
     const arr = [...players.values()].sort((a, b) => (b.id === me) - (a.id === me));
     arr.slice(0, 6).forEach((p) => {
-      const d = document.createElement('div'); d.className = 'av' + (p.id === me ? ' me' : '');
-      d.style.background = PCOL[p.color % 12]; d.textContent = (p.name[0] || '?').toUpperCase(); d.title = p.name + (p.id === me ? ' (ты)' : '');
+      const d = document.createElement('div'); d.className = 'av' + (p.id === me ? ' me' : '') + (p.role ? ' host' : '');
+      d.style.background = PCOL[p.color % 12]; d.textContent = (p.name[0] || '?').toUpperCase(); d.title = p.name + (p.id === me ? ' (ты)' : '') + (p.role ? ', ' + ROLE[p.role].toLowerCase() : '');
       d.addEventListener('click', () => togglePop('pop-people'));
       box.appendChild(d);
     });
@@ -471,23 +495,51 @@
     renderPeople();
     if (N) for (const G of groups.values()) if (G.holder) writeGroup(G);
   }
+  function actBtn(text, cls, fn) { const b = document.createElement('button'); b.type = 'button'; b.className = 'pact' + (cls ? ' ' + cls : ''); b.textContent = text; b.addEventListener('click', (e) => { e.stopPropagation(); fn(b); }); return b; }
+  // кнопка, которую надо нажать дважды (кик, передача хоста)
+  function confirmBtn(text, sure, cls, fn) {
+    let armed = null;
+    return actBtn(text, cls, (b) => {
+      if (!armed) { b.textContent = sure; b.classList.add('armed'); armed = setTimeout(() => { armed = null; b.textContent = text; b.classList.remove('armed'); }, 2500); return; }
+      clearTimeout(armed); fn();
+    });
+  }
   function renderPeople() {
     const pl = $('plist'); pl.innerHTML = '';
-    for (const p of players.values()) {
+    const list = [...players.values()].sort((a, b) => ((b.role === 'owner') - (a.role === 'owner')) || (!!b.role - !!a.role));
+    for (const p of list) {
       const r = document.createElement('div'); r.className = 'prow';
       const sw = document.createElement('i'); sw.className = 'sw'; sw.style.background = PCOL[p.color % 12];
       const b = document.createElement('b'); b.textContent = p.name + (p.id === me ? ' (ты)' : '');
-      r.append(sw, b); pl.appendChild(r);
+      r.append(sw, b);
+      if (p.role) { const t = document.createElement('em'); t.className = 'role ' + p.role; t.textContent = ROLE[p.role]; r.appendChild(t); }
+      pl.appendChild(r);
+      // действия хоста над другими игроками
+      if (myRole && p.id !== me && p.role !== 'owner') {
+        const acts = document.createElement('div'); acts.className = 'pacts';
+        if (!p.role) acts.appendChild(actBtn('Сделать хостом', '', () => send({ t: 'cohost', id: p.id, on: true })));
+        else acts.appendChild(actBtn('Забрать хоста', '', () => send({ t: 'cohost', id: p.id, on: false })));
+        if (myRole === 'owner' || !p.role) acts.appendChild(confirmBtn(myRole === 'owner' ? 'Передать комнату' : 'Отдать своего хоста', 'Точно? Ты перестанешь быть хостом', '', () => send({ t: 'transfer', id: p.id })));
+        acts.appendChild(confirmBtn('Выгнать', 'Выгнать на 10 минут?', 'danger', () => send({ t: 'kick', id: p.id })));
+        pl.appendChild(acts);
+      }
     }
+    // лимит игроков
+    $('limit-row').hidden = !myRole && !maxPlayers;
+    $('limit-val').textContent = maxPlayers ? `не больше ${maxPlayers}` : 'без ограничений';
+    $('limit-ctl').hidden = !myRole;
     const sl = $('slist'); sl.innerHTML = '';
     const ent = Object.entries(stats).sort((a, b) => b[1] - a[1]);
     if (!ent.length) { const n = document.createElement('div'); n.className = 'note'; n.textContent = 'Пока никто ничего не соединил.'; sl.appendChild(n); }
     for (const [name, n] of ent.slice(0, 20)) {
       const r = document.createElement('div'); r.className = 'prow';
-      const b = document.createElement('b'); b.textContent = name; const s = document.createElement('span'); s.textContent = fmt(n);
-      r.append(b, s); sl.appendChild(r);
+      const b = document.createElement('b'); b.textContent = name; const s2 = document.createElement('span'); s2.textContent = fmt(n);
+      r.append(b, s2); sl.appendChild(r);
     }
   }
+  $('limit-minus').onclick = () => send({ t: 'limit', n: maxPlayers ? (maxPlayers <= 2 ? 0 : maxPlayers - 1) : Math.max(2, players.size) });
+  $('limit-plus').onclick = () => send({ t: 'limit', n: maxPlayers ? maxPlayers + 1 : Math.max(2, players.size) + 1 });
+  $('limit-off').onclick = () => send({ t: 'limit', n: 0 });
 
   // ---------- управление ----------
   const board = $('board');
@@ -614,12 +666,29 @@
   };
   $('ghost').onclick = () => { ghost = !ghost; $('ghost').setAttribute('aria-pressed', ghost); needs = true; };
   $('pic').onclick = () => { const h = !$('preview').hidden; $('preview').hidden = h; $('pic').setAttribute('aria-pressed', !h); if (!h) closePops(); };
-  function applyBg() { $('bg-dot').setAttribute('fill', BGS[bgIdx].bg); $('bg').title = 'Стол: ' + BGS[bgIdx].name; needs = true; }
-  $('bg').onclick = () => { bgIdx = (bgIdx + 1) % BGS.length; store.set('pa_bg', bgIdx); applyBg(); toast('Стол: ' + BGS[bgIdx].name); };
+  function applyBg() {
+    needs = true;
+    document.querySelectorAll('#bg-list button').forEach((b, i) => b.setAttribute('aria-pressed', i === bgIdx));
+  }
+  BGS.forEach((b, i) => {
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'swatch'; btn.title = b.name; btn.setAttribute('aria-label', 'Стол: ' + b.name);
+    btn.style.background = `linear-gradient(135deg, ${b.bg} 50%, ${b.board} 50%)`;
+    btn.onclick = () => { bgIdx = i; store.set('pa_bg', i); applyBg(); };
+    $('bg-list').appendChild(btn);
+  });
   applyBg();
-  function applySnd() { $('snd').setAttribute('aria-pressed', sound); $('snd-wave').style.opacity = sound ? 1 : 0.15; }
-  $('snd').onclick = () => { sound = !sound; store.set('pa_sound', sound ? '1' : '0'); applySnd(); if (sound) click(); };
-  applySnd();
+  // настройки
+  const volIn = $('set-vol');
+  volIn.value = Math.round(S.vol * 100);
+  const volText = () => { $('set-vol-val').textContent = S.vol ? Math.round(S.vol * 100) + '%' : 'выключен'; };
+  volText();
+  volIn.addEventListener('input', () => { unlockAudio(); S.vol = volIn.value / 100; store.set('pa_vol', S.vol); volText(); sfx.setVolume(); });
+  volIn.addEventListener('change', () => sfx.snap(true));
+  [['set-others', 'others', 'pa_snd_others'], ['set-cursors', 'cursors', 'pa_cursors'], ['set-names', 'names', 'pa_names'], ['set-chat', 'chatToasts', 'pa_chat_toasts']].forEach(([id, key, sk]) => {
+    const el = $(id); el.checked = S[key];
+    el.addEventListener('change', () => { S[key] = el.checked; store.set(sk, el.checked ? '1' : '0'); needs = true; });
+  });
+  $('set-btn').onclick = () => togglePop('pop-settings');
   $('chat-btn').onclick = () => { const h = !$('chat').hidden; $('chat').hidden = h; $('chat-btn').setAttribute('aria-pressed', !h); if (!h) { $('unread').hidden = true; $('chat-input').focus(); } };
   $('chat-form').addEventListener('submit', (e) => { e.preventDefault(); const t = $('chat-input').value.trim(); if (t) send({ t: 'chat', text: t }); $('chat-input').value = ''; });
 
@@ -648,10 +717,10 @@
     const b = document.createElement('b'); b.textContent = m.name; b.style.color = PCOL[m.color % 12];
     const s = document.createElement('span'); s.textContent = m.text;
     d.append(b, s); pushMsg(d);
-    if ($('chat').hidden) { $('unread').hidden = false; if (m.id !== me) toast(m.name + ': ' + m.text); }
-    if (m.id !== me) beep(660, 0.05);
+    if ($('chat').hidden) { $('unread').hidden = false; if (m.id !== me && S.chatToasts) toast(m.name + ': ' + m.text); }
+    if (m.id !== me) sfx.chat();
   }
-  function addSys(text) { const d = document.createElement('div'); d.className = 'sys'; d.textContent = text; pushMsg(d); if ($('chat').hidden) toast(text); }
+  function addSys(text) { const d = document.createElement('div'); d.className = 'sys'; d.textContent = text; pushMsg(d); if ($('chat').hidden && S.chatToasts) toast(text); }
   function pushMsg(el) { const box = $('msgs'); box.appendChild(el); while (box.children.length > 80) box.firstChild.remove(); box.scrollTop = box.scrollHeight; }
   function toast(text) {
     const t = document.createElement('div'); t.className = 'toast chip'; t.textContent = text;
@@ -660,39 +729,67 @@
   }
 
   // ---------- звук ----------
+  // Звуки синтезируются на лету. Идея: металлический ангар. Короткий глухой стук картона,
+  // за ним едва слышное эхо пустого помещения. Всё тихо, громкость в настройках.
   let actx = null;
-  function unlockAudio() { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} } if (actx && actx.state === 'suspended') actx.resume(); }
-  function click(vol = 1) {
-    if (!sound || !actx) return;
-    const t = actx.currentTime;
-    const len = 0.05, buf = actx.createBuffer(1, actx.sampleRate * len, actx.sampleRate), d = buf.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / d.length, 6);
-    const src = actx.createBufferSource(); src.buffer = buf;
-    const f = actx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 2400; f.Q.value = 1.2;
-    const g = actx.createGain(); g.gain.value = 0.9 * vol;
-    src.connect(f).connect(g).connect(actx.destination); src.start(t);
-    const o = actx.createOscillator(), og = actx.createGain();
-    o.frequency.setValueAtTime(320, t); o.frequency.exponentialRampToValueAtTime(140, t + 0.07);
-    og.gain.setValueAtTime(0.25 * vol, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
-    o.connect(og).connect(actx.destination); o.start(t); o.stop(t + 0.1);
-  }
-  function lockSound(vol = 1) {
-    if (!sound || !actx) return;
-    const t = actx.currentTime;
-    [196, 294].forEach((f, i) => {
-      const o = actx.createOscillator(), g = actx.createGain();
-      o.type = 'triangle'; o.frequency.setValueAtTime(f, t + i * 0.05);
-      g.gain.setValueAtTime(0.0001, t); g.gain.setValueAtTime(0.22 * vol, t + i * 0.05); g.gain.exponentialRampToValueAtTime(0.001, t + i * 0.05 + 0.18);
-      o.connect(g).connect(actx.destination); o.start(t + i * 0.05); o.stop(t + i * 0.05 + 0.2);
-    });
-    click(vol * 0.6);
-  }
-  function beep(freq, dur) {
-    if (!sound || !actx) return;
-    const t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
-    o.frequency.value = freq; g.gain.setValueAtTime(0.08, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur * 3);
-    o.connect(g).connect(actx.destination); o.start(t); o.stop(t + dur * 3);
-  }
+  function unlockAudio() { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); sfx.init(); } catch (e) {} } if (actx && actx.state === 'suspended') actx.resume(); }
+  const sfx = (() => {
+    let master, wet, dry;
+    // импульс «ангара»: тёмное затухание и редкие отражения от металлических стен
+    function hall() {
+      const len = Math.floor(actx.sampleRate * 1.6), buf = actx.createBuffer(2, len, actx.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = buf.getChannelData(ch); let lp = 0;
+        for (let i = 0; i < len; i++) { lp += ((Math.random() * 2 - 1) - lp) * 0.18; d[i] = lp * Math.pow(1 - i / len, 3.2) * 0.9; }
+        for (const ms of [23, 41, 67, 97, 131]) { const k = Math.floor(actx.sampleRate * ms / 1000) + ch * 7; if (k < len) d[k] += 0.35 * (1 - ms / 200); }
+      }
+      return buf;
+    }
+    function init() {
+      master = actx.createGain(); master.connect(actx.destination);
+      dry = actx.createGain(); dry.connect(master);
+      const conv = actx.createConvolver(); conv.buffer = hall();
+      wet = actx.createGain(); wet.gain.value = 0.22;
+      const lp = actx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2600;
+      wet.connect(lp).connect(conv).connect(master);
+      setVolume();
+    }
+    function setVolume() { if (master) master.gain.value = S.vol * S.vol * 0.55; }
+    const ok = (mine) => actx && master && S.vol > 0 && (mine || S.others);
+    const out = (node) => { node.connect(dry); node.connect(wet); };
+    // глухой стук: короткий шум через полосовой фильтр и низкое «тук»
+    function knock(t, freq, q, gain, len, body) {
+      const n = Math.floor(actx.sampleRate * len), buf = actx.createBuffer(1, n, actx.sampleRate), d = buf.getChannelData(0);
+      for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 4);
+      const src = actx.createBufferSource(); src.buffer = buf;
+      const f = actx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = freq; f.Q.value = q;
+      const g = actx.createGain(); g.gain.value = gain;
+      src.connect(f).connect(g); out(g); src.start(t);
+      if (body) {
+        const o = actx.createOscillator(), og = actx.createGain();
+        o.type = 'sine'; o.frequency.setValueAtTime(body * 1.6, t); o.frequency.exponentialRampToValueAtTime(body, t + 0.03);
+        og.gain.setValueAtTime(gain * 0.9, t); og.gain.exponentialRampToValueAtTime(0.0005, t + 0.09);
+        o.connect(og); out(og); o.start(t); o.stop(t + 0.1);
+      }
+    }
+    // тихий металлический призвук, как если задеть стойку
+    function ring(t, freq, gain, dur) {
+      const o = actx.createOscillator(), o2 = actx.createOscillator(), g = actx.createGain(), g2 = actx.createGain();
+      o.frequency.value = freq; o2.frequency.value = freq * 2.76; g2.gain.value = 0.3;
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(gain, t + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      o.connect(g); o2.connect(g2).connect(g); out(g);
+      o.start(t); o2.start(t); o.stop(t + dur); o2.stop(t + dur);
+    }
+    const jit = () => 0.94 + Math.random() * 0.12;
+    return {
+      init, setVolume,
+      snap(mine) { if (!ok(mine)) return; const t = actx.currentTime, k = mine ? 1 : 0.45; knock(t, 900 * jit(), 1.4, 0.8 * k, 0.035, 120 * jit()); },
+      lock(mine) { if (!ok(mine)) return; const t = actx.currentTime, k = mine ? 1 : 0.45; knock(t, 700 * jit(), 1.2, 0.7 * k, 0.04, 95); knock(t + 0.055, 1500 * jit(), 2, 0.35 * k, 0.02, 0); ring(t + 0.055, 1180 * jit(), 0.05 * k, 0.5); },
+      chat() { if (!ok(false)) return; knock(actx.currentTime, 3200, 3, 0.25, 0.012, 0); },
+      ping(mine) { if (!ok(mine)) return; ring(actx.currentTime, 660, 0.09, 0.9); },
+      done() { if (!ok(true)) return; const t = actx.currentTime; [[0, 220], [0.14, 330], [0.28, 440], [0.42, 587]].forEach(([dt, f]) => ring(t + dt, f, 0.08, 1.8)); },
+    };
+  })();
 
   // ---------- финал ----------
   const confetti = [];
@@ -707,7 +804,7 @@
     });
     $('ov-done').hidden = false;
     for (let i = 0; i < 220; i++) confetti.push({ x: Math.random() * W, y: -Math.random() * H * 0.5, vx: (Math.random() - 0.5) * 4 * dpr, vy: (2 + Math.random() * 4) * dpr, r: Math.random() * 6, vr: (Math.random() - 0.5) * 0.3, c: PCOL[i % 12], s: (4 + Math.random() * 6) * dpr });
-    if (sound && actx) [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => beep(f, 0.15), i * 120));
+    sfx.done();
     fit();
   }
 
@@ -788,15 +885,17 @@
     // курсоры друзей
     octx.font = `700 ${12 * dpr}px Manrope, system-ui, sans-serif`;
     for (const [id, c] of cursors) {
-      const pl = players.get(id); if (!pl || id === me) continue;
+      const pl = players.get(id); if (!pl || id === me || !S.cursors) continue;
       const age = now - c.t; if (age > 12000) continue;
       const x = sx(c.x), y = sy(c.y), col = PCOL[pl.color % 12];
       octx.globalAlpha = age > 9000 ? 1 - (age - 9000) / 3000 : 1;
       octx.fillStyle = col; octx.strokeStyle = '#0008'; octx.lineWidth = 1.2 * dpr;
       octx.beginPath(); octx.moveTo(x, y); octx.lineTo(x + 4 * dpr, y + 16 * dpr); octx.lineTo(x + 7.5 * dpr, y + 9.5 * dpr); octx.lineTo(x + 14 * dpr, y + 8 * dpr); octx.closePath(); octx.fill(); octx.stroke();
-      const tw = octx.measureText(pl.name).width;
-      octx.fillRect(x + 12 * dpr, y + 14 * dpr, tw + 12 * dpr, 18 * dpr);
-      octx.fillStyle = '#111'; octx.fillText(pl.name, x + 18 * dpr, y + 27 * dpr);
+      if (S.names) {
+        const tw = octx.measureText(pl.name).width;
+        octx.fillRect(x + 12 * dpr, y + 14 * dpr, tw + 12 * dpr, 18 * dpr);
+        octx.fillStyle = '#111'; octx.fillText(pl.name, x + 18 * dpr, y + 27 * dpr);
+      }
       octx.globalAlpha = 1;
     }
     // конфетти

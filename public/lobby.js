@@ -9,6 +9,9 @@
   let nick = store.get('pa_name');
   if (!nick) { nick = ANIMALS[(Math.random() * ANIMALS.length) | 0] + '-' + (10 + ((Math.random() * 90) | 0)); store.set('pa_name', nick); }
   $('nick').value = nick;
+  // секретный ключ браузера: по нему сервер узнаёт создателя комнаты (главного хоста)
+  let uid = store.get('pa_uid');
+  if (!/^[a-f0-9]{32}$/.test(uid || '')) { uid = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''); store.set('pa_uid', uid); }
   $('nick').addEventListener('change', () => { const v = $('nick').value.trim(); if (v) store.set('pa_name', v); });
 
   // ---------- выбор источника ----------
@@ -47,6 +50,10 @@
     const img = new Image();
     img.onload = () => {
       const base = file.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'Моя картинка';
+      $('drop-img').src = url; $('drop-img').hidden = false;
+      $('drop').classList.add('has'); $('upload-row').classList.add('has');
+      $('drop-title').textContent = 'Другое фото';
+      $('drop-sub').textContent = `${img.naturalWidth}×${img.naturalHeight}. Нажми или перетащи новое`;
       setSource(imageSource(base, img, img.naturalWidth, img.naturalHeight));
     };
     img.onerror = () => { $('create-hint').textContent = 'Не получилось открыть картинку. Попробуй другой файл.'; };
@@ -62,49 +69,93 @@
     if (f) { document.querySelector('[data-tab=upload]').click(); loadFile(f); }
   });
 
+  function pick(b) { document.querySelectorAll('.tile').forEach((t) => t.setAttribute('aria-pressed', t === b)); }
   function buildTiles(tag, el) {
     for (const item of Gallery.items.filter((i) => i.tag === tag)) {
       const b = document.createElement('button');
       b.className = 'tile'; b.type = 'button'; b.setAttribute('aria-pressed', 'false');
+      if (tag === 'gallery') b.dataset.group = 'patterns';
       const c = Gallery.render(item, 240, 160);
       b.appendChild(c);
       const s = document.createElement('span'); s.textContent = item.name; b.appendChild(s);
       if (item.level) { const i = document.createElement('i'); i.textContent = item.level; b.appendChild(i); }
       b.addEventListener('click', () => {
-        document.querySelectorAll('.tile').forEach((t) => t.setAttribute('aria-pressed', t === b));
+        pick(b); $('credit').hidden = true;
         setSource({ kind: tag, name: item.name, aspect: 3 / 2, maxSide: item.id === 'mandel' ? 2400 : (item.id === 'noise' || item.id === 'sand' ? 3600 : 6144), draw: (w, h) => Gallery.render(item, w, h) });
       });
       el.appendChild(b);
     }
   }
+  // фото из галереи: превью сразу, полный размер (2K) грузим по клику
+  function buildPhotos(el) {
+    for (const ph of window.Photos || []) {
+      const b = document.createElement('button');
+      b.className = 'tile'; b.type = 'button'; b.setAttribute('aria-pressed', 'false'); b.dataset.group = ph.group;
+      const im = document.createElement('img'); im.loading = 'lazy'; im.alt = ''; im.src = `/photos/${ph.group}/${ph.id}-t.jpg`;
+      const s = document.createElement('span'); s.textContent = ph.name;
+      b.append(im, s);
+      b.addEventListener('click', () => {
+        pick(b);
+        const cr = $('credit'); cr.hidden = false; cr.textContent = '';
+        cr.append([ph.title && `«${ph.title}»`, ph.author, ph.license === 'CC0' ? 'лицензия CC0' : ph.license].filter(Boolean).join(', ') + '. ');
+        const a = document.createElement('a'); a.href = ph.page; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Источник'; cr.append(a);
+        $('create-hint').textContent = 'Загружаем фото…';
+        const img = new Image();
+        img.onload = () => { if (b.getAttribute('aria-pressed') === 'true') setSource(imageSource(ph.name, img, img.naturalWidth, img.naturalHeight, { kind: ph.group })); };
+        img.onerror = () => { $('create-hint').textContent = 'Фото не загрузилось. Проверь интернет и нажми ещё раз.'; };
+        img.src = `/photos/${ph.group}/${ph.id}.jpg`;
+      });
+      el.appendChild(b);
+    }
+  }
+  const GROUPS = [['countries', 'Страны'], ['food', 'Еда'], ['patterns', 'Узоры']];
+  let group = store.get('pa_group') || 'countries';
+  function showGroup(g) {
+    group = g; store.set('pa_group', g);
+    document.querySelectorAll('#groups button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.g === g));
+    document.querySelectorAll('#tiles-gallery .tile').forEach((t) => { t.hidden = t.dataset.group !== g; });
+    $('tiles-gallery').scrollTop = 0;
+  }
+  for (const [g, name] of GROUPS) {
+    const b = document.createElement('button'); b.type = 'button'; b.dataset.g = g; b.textContent = name;
+    b.addEventListener('click', () => showGroup(g));
+    $('groups').appendChild(b);
+  }
   // плитки рисуем после первой отрисовки страницы
-  requestAnimationFrame(() => setTimeout(() => { buildTiles('gallery', $('tiles-gallery')); buildTiles('darklay', $('tiles-darklay')); }, 30));
+  requestAnimationFrame(() => setTimeout(() => {
+    buildPhotos($('tiles-gallery')); buildTiles('gallery', $('tiles-gallery')); buildTiles('darklay', $('tiles-darklay'));
+    if (!GROUPS.some(([g]) => g === group)) group = 'countries';
+    showGroup(group);
+  }, 30));
 
-  // ---------- улучшение до 4K ----------
+  // ---------- улучшение до 2K ----------
   function showEnhance() {
     const box = $('enhance'), btn = $('enhance-btn');
-    if (!source || source.kind !== 'upload') { box.hidden = true; return; }
+    // улучшать можно любую фотографию: свою или из галереи
+    if (!source || !source.el) { box.hidden = true; return; }
+    const home = source.kind === 'upload' ? $('upload-row') : $('enhance-slot');
+    if (box.parentNode !== home) home.appendChild(box);
     box.hidden = false;
     const p = source.hd ? null : Upscale.plan(source.srcW, source.srcH);
     box.classList.toggle('done', !!source.hd);
     if (source.hd) {
-      $('enhance-title').textContent = 'Улучшено до 4K';
-      $('enhance-info').textContent = `${source.hd} → ${source.srcW}×${source.srcH} · нейросеть дорисовала детали`;
+      $('enhance-title').textContent = 'Улучшено до 2K';
+      $('enhance-info').textContent = `Было ${source.hd}, стало ${source.srcW}×${source.srcH}. Нейросеть дорисовала детали, пазл соберётся в этом качестве.`;
       btn.textContent = 'Вернуть оригинал'; btn.hidden = false;
     } else if (!p) {
-      $('enhance-title').textContent = 'Уже 4K';
-      $('enhance-info').textContent = `${source.srcW}×${source.srcH}, улучшать не нужно`;
+      $('enhance-title').textContent = 'Качество хорошее';
+      $('enhance-info').textContent = `${source.srcW}×${source.srcH}, это уже 2K или больше. Улучшать не нужно.`;
       btn.hidden = true;
     } else {
-      $('enhance-title').textContent = 'Улучшить до 4K';
-      $('enhance-info').textContent = `${source.srcW}×${source.srcH} → ${p.ow}×${p.oh} · нейросеть прямо в браузере`;
+      $('enhance-title').textContent = 'Улучшить до 2K';
+      $('enhance-info').textContent = `Сейчас ${source.srcW}×${source.srcH}. Нейросеть увеличит до ${p.ow}×${p.oh} прямо в браузере, кусочки будут чётче.`;
       btn.textContent = 'Улучшить'; btn.hidden = false;
     }
   }
   let cancelEnhance = false;
   $('busy-cancel').addEventListener('click', () => { cancelEnhance = true; $('busy-text').textContent = 'Останавливаем…'; });
   $('enhance-btn').addEventListener('click', async () => {
-    if (!source || source.kind !== 'upload') return;
+    if (!source || !source.el) return;
     if (source.hd) { setSource(source.orig); return; }
     const orig = source;
     cancelEnhance = false;
@@ -116,8 +167,8 @@
         if (!cancelEnhance) $('busy-text').textContent = t;
       }, () => cancelEnhance);
       if (source !== orig) return; // пока считали, выбрали другую картинку
-      setSource(imageSource(orig.name, c, c.width, c.height, { hd: `${orig.srcW}×${orig.srcH}`, orig }));
-      $('create-hint').textContent = 'Фото улучшено до 4K. Создай комнату и отправь ссылку друзьям.';
+      setSource(imageSource(orig.name, c, c.width, c.height, { hd: `${orig.srcW}×${orig.srcH}`, orig, kind: orig.kind }));
+      $('create-hint').textContent = 'Фото улучшено до 2K. Создай комнату и отправь ссылку друзьям.';
     } catch (e) {
       if (e.message !== 'cancel') $('create-hint').textContent = 'Не получилось улучшить фото: ' + e.message + '. Можно собирать и так.';
     } finally {
@@ -132,6 +183,7 @@
     if (!$('room-name').dataset.touched) $('room-name').value = s.name;
     $('create').disabled = false;
     $('create-hint').textContent = s.kind === 'darklay' ? 'Darklay. Удачи, она понадобится.' : 'Готово. Создай комнату и отправь ссылку друзьям.';
+    if (s.kind === 'darklay' || s.kind === 'gallery') $('credit').hidden = true;
     showEnhance();
     update();
   }
@@ -170,7 +222,7 @@
     if (source && source.srcW) side = Math.min(side, Math.max(source.srcW, source.srcH));
     if (source && source.maxSide) side = Math.min(side, source.maxSide);
     const px = Math.round(side / Math.max(g.cols, g.rows));
-    $('foot-left').textContent = source ? `кусочек ≈ ${px} px` : '—';
+    $('foot-left').textContent = source ? `Кусочек около ${px} px` : '';
     $('foot-right').textContent = source ? (px < 12 ? 'кусочки мелкие: картинка станет мозаикой' : '') : '';
     drawPreview(g);
   }
@@ -231,7 +283,7 @@
       t.getContext('2d').drawImage(full, 0, 0, tw, th);
       const thumb = t.toDataURL('image/jpeg', 0.8);
       $('busy-text').textContent = 'Загружаем в ангар…';
-      const res = await fetch('/api/rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('room-name').value.trim() || source.name, cols: g.cols, rows: g.rows, image, thumb, kind: source.kind, mode }) });
+      const res = await fetch('/api/rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('room-name').value.trim() || source.name, cols: g.cols, rows: g.rows, image, thumb, kind: source.kind, mode, uid }) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Ошибка');
       if (data.key) { const keys = roomKeys(); keys[data.id] = data.key; store.set('pa-keys', JSON.stringify(keys)); }
@@ -250,11 +302,13 @@
     const th = document.createElement('div'); th.className = 'thumb'; th.style.backgroundImage = `url(/img/${r.thumb})`;
     const badge = document.createElement('div'); badge.className = 'badge';
     const addB = (txt, cls) => { const s = document.createElement('span'); s.textContent = txt; if (cls) s.className = cls; badge.appendChild(s); };
-    if (r.online) addB(`● ${r.online} в ангаре`, 'live');
+    if (r.online) addB(`${r.online} в ангаре` + (r.max ? ` из ${r.max}` : ''), 'live');
+    else if (r.max) addB(`до ${r.max} человек`);
     if (r.completedAt) addB('Собран', 'done');
     if (r.kind === 'darklay') addB('Darklay');
     addB(r.mode === 'normal' ? 'Обычный' : 'Реализм');
-    th.appendChild(badge); el.appendChild(th);
+    const bay = document.createElement('div'); bay.className = 'bay'; bay.textContent = r.id.slice(0, 3).toUpperCase(); bay.title = 'Код комнаты: ' + r.id;
+    th.append(badge, bay); el.appendChild(th);
     const info = document.createElement('div'); info.className = 'info';
     const h = document.createElement('h3'); h.textContent = r.name; info.appendChild(h);
     const meta = document.createElement('div'); meta.className = 'meta';
@@ -281,7 +335,7 @@
     try {
       const list = await (await fetch('/api/rooms')).json();
       const box = $('rooms'); box.innerHTML = '';
-      if (!list.length) { const e = document.createElement('div'); e.className = 'empty-rooms'; e.textContent = 'Пока пусто. Создай первую комнату выше.'; box.appendChild(e); return; }
+      if (!list.length) { const e = document.createElement('div'); e.className = 'empty-rooms'; e.textContent = 'Все боксы свободны. Создай первую комнату выше.'; box.appendChild(e); return; }
       for (const r of list) box.appendChild(roomCard(r));
     } catch (e) {}
   }

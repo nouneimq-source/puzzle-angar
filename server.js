@@ -62,6 +62,7 @@ class Room {
     this.groupOf = new Int32Array(N);
     this.groups = new Map();
     this.clients = new Map(); // ws -> player
+    this.bans = new Map();    // uid -> до какого времени нельзя заходить (после кика)
     this.saveTimer = null;
     if (state) {
       for (let p = 0; p < N; p++) this.groupOf[p] = state.groupOf[p];
@@ -144,9 +145,17 @@ class Room {
     const s = JSON.stringify(msg);
     for (const ws of this.clients.keys()) if (ws !== except && ws.readyState === 1) ws.send(s);
   }
-  players() {
-    return [...this.clients.values()].map(p => ({ id: p.id, name: p.name, color: p.color }));
+  // роль по uid: главный хост, помощник хоста или обычный игрок
+  role(uid) {
+    if (!uid) return null;
+    if (this.meta.owner === uid) return 'owner';
+    return this.meta.cohosts && this.meta.cohosts[uid] ? 'cohost' : null;
   }
+  players() {
+    return [...this.clients.values()].filter(p => p.ready).map(p => ({ id: p.id, name: p.name, color: p.color, role: this.role(p.uid) }));
+  }
+  byId(id) { for (const [ws, p] of this.clients) if (p.id === id && p.ready) return [ws, p]; return [null, null]; }
+  roomInfo() { return { t: 'room', max: this.meta.maxPlayers || 0 }; }
   // стыковка после того, как группу отпустили
   snap(gid) {
     const { cols, rows } = this.meta;
@@ -238,9 +247,13 @@ function decodeImage(dataUrl) {
   return { ext: m[1] === 'jpeg' ? 'jpg' : m[1], buf: Buffer.from(m[2], 'base64') };
 }
 
+const KINDS = ['upload', 'gallery', 'countries', 'food', 'darklay'];
+// uid — секретный ключ игрока из его браузера, по нему узнаём хоста после перезахода. Наружу не отдаём.
+function cleanUid(u) { return typeof u === 'string' && /^[a-f0-9]{32}$/.test(u) ? u : null; }
+
 function publicMeta(m) {
   const room = live.get(m.id);
-  return { id: m.id, name: m.name, cols: m.cols, rows: m.rows, pieces: m.cols * m.rows, image: m.image, thumb: m.thumb, kind: m.kind, created: m.created, updated: m.updated, progress: room ? room.progress() : (m.progress || 0), online: room ? room.clients.size : 0, completedAt: m.completedAt || null, mode: m.mode || 'real', open: !m.key };
+  return { id: m.id, name: m.name, cols: m.cols, rows: m.rows, pieces: m.cols * m.rows, image: m.image, thumb: m.thumb, kind: m.kind, created: m.created, updated: m.updated, progress: room ? room.progress() : (m.progress || 0), online: room ? room.clients.size : 0, completedAt: m.completedAt || null, mode: m.mode || 'real', open: !m.key, max: m.maxPlayers || 0 };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -261,7 +274,7 @@ const server = http.createServer(async (req, res) => {
       const id = crypto.randomBytes(4).toString('hex');
       fs.writeFileSync(path.join(IMG_DIR, id + '.' + img.ext), img.buf);
       fs.writeFileSync(path.join(IMG_DIR, id + '-t.' + th.ext), th.buf);
-      const meta = { id, name: String(body.name || 'Пазл').slice(0, 60), cols, rows, seed: crypto.randomBytes(4).readUInt32LE(0), image: id + '.' + img.ext, thumb: id + '-t.' + th.ext, kind: ['upload', 'gallery', 'darklay'].includes(body.kind) ? body.kind : 'upload', mode: body.mode === 'real' ? 'real' : 'normal', created: Date.now(), updated: Date.now(), progress: 0, stats: {}, key: crypto.randomBytes(16).toString('hex') };
+      const meta = { id, name: String(body.name || 'Пазл').slice(0, 60), cols, rows, seed: crypto.randomBytes(4).readUInt32LE(0), image: id + '.' + img.ext, thumb: id + '-t.' + th.ext, kind: KINDS.includes(body.kind) ? body.kind : 'upload', mode: body.mode === 'real' ? 'real' : 'normal', created: Date.now(), updated: Date.now(), progress: 0, stats: {}, key: crypto.randomBytes(16).toString('hex'), owner: cleanUid(body.uid), cohosts: {}, maxPlayers: 0 };
       metas.set(id, meta);
       writeMeta(meta);
       return json(res, 200, { id, key: meta.key }); // ключ удаления знает только создатель
@@ -377,8 +390,13 @@ function attach(ws, roomId) {
   if (!room) { ws.send(JSON.stringify({ t: 'error', error: 'Комната не найдена' })); return ws.close(); }
   const used = new Set([...room.clients.values()].map(p => p.color));
   let color = 0; while (used.has(color) && color < COLORS - 1) color++;
-  const player = { id: crypto.randomBytes(3).toString('hex'), name: 'Гость', color, lastMove: 0 };
+  // ready: игрок прошёл проверку (кик, лимит) в hello. До этого он ничего не может делать.
+  const player = { id: crypto.randomBytes(3).toString('hex'), name: 'Гость', color, lastMove: 0, uid: null, ready: false };
   room.clients.set(ws, player);
+  const refuse = (error) => { ws.send(JSON.stringify({ t: 'error', error })); ws.close(); };
+  const sys = (text) => room.broadcast({ t: 'sys', text });
+  const isHost = () => !!room.role(player.uid);
+  const sendPlayers = () => room.broadcast({ t: 'players', players: room.players() });
 
   const release = () => {
     for (const [gid, G] of room.groups) if (G.holder === player.id) {
@@ -390,14 +408,74 @@ function attach(ws, roomId) {
 
   ws.on('message', (raw) => {
     let msg; try { msg = JSON.parse(raw); } catch (e) { return; }
+    if (!msg || typeof msg !== 'object') return;
+    if (!player.ready && msg.t !== 'hello') return;
     switch (msg.t) {
       case 'hello': {
+        if (player.ready) return;
         player.name = String(msg.name || 'Гость').replace(/\s+/g, ' ').trim().slice(0, 24) || 'Гость';
+        player.uid = cleanUid(msg.uid);
+        const meta = room.meta;
+        // старые комнаты без хоста: хостом становится первый, кто зашёл
+        if (!meta.owner && player.uid) { meta.owner = player.uid; meta.cohosts = meta.cohosts || {}; writeMeta(meta); }
+        const ban = player.uid && room.bans.get(player.uid);
+        if (ban && ban > Date.now()) return refuse(`Хост выгнал тебя из комнаты. Зайти снова можно через ${Math.ceil((ban - Date.now()) / 60000)} мин.`);
+        const max = meta.maxPlayers || 0;
+        const inside = [...room.clients.values()].filter(p => p.ready).length;
+        if (max && inside >= max && !isHost()) return refuse(`Комната заполнена: хост пустил не больше ${max} человек.`);
+        player.ready = true;
         const holders = [];
         for (const [gid, G] of room.groups) if (G.holder) holders.push(gid, G.holder);
-        ws.send(JSON.stringify({ t: 'init', you: player.id, meta: publicMeta(room.meta), seed: room.meta.seed, state: room.serialize(), holders, players: room.players(), stats: room.meta.stats || {} }));
-        room.broadcast({ t: 'players', players: room.players() });
+        ws.send(JSON.stringify({ t: 'init', you: player.id, meta: publicMeta(meta), seed: meta.seed, state: room.serialize(), holders, players: room.players(), stats: meta.stats || {} }));
+        ws.send(JSON.stringify(room.roomInfo()));
+        sendPlayers();
         room.broadcast({ t: 'sys', text: player.name + ' в ангаре' }, ws);
+        break;
+      }
+      // ---------- права хоста ----------
+      case 'kick': {
+        if (!isHost()) return;
+        const [tws, t] = room.byId(msg.id);
+        if (!t || t === player) return;
+        const tr = room.role(t.uid);
+        // главного хоста не выгнать; помощника выгоняет главный или тот, кто его назначил
+        if (tr === 'owner') return;
+        if (tr === 'cohost' && room.role(player.uid) !== 'owner' && room.meta.cohosts[t.uid] !== player.uid) return;
+        if (t.uid) { room.bans.set(t.uid, Date.now() + 10 * 60000); if (tr === 'cohost') { delete room.meta.cohosts[t.uid]; writeMeta(room.meta); } }
+        tws.send(JSON.stringify({ t: 'kicked', by: player.name }));
+        tws.close();
+        sys(`${player.name} выгнал ${t.name}`);
+        break;
+      }
+      case 'limit': {
+        if (!isHost()) return;
+        const n = Math.max(0, Math.min(100, msg.n | 0));
+        room.meta.maxPlayers = n === 1 ? 2 : n; writeMeta(room.meta);
+        room.broadcast(room.roomInfo());
+        sys(room.meta.maxPlayers ? `${player.name}: в комнате не больше ${room.meta.maxPlayers} человек` : `${player.name} снял ограничение на число игроков`);
+        break;
+      }
+      case 'cohost': { // сделать помощником хоста или снять
+        if (!isHost()) return;
+        const [, t] = room.byId(msg.id);
+        if (!t || !t.uid || t === player || room.role(t.uid) === 'owner') return;
+        const cs = room.meta.cohosts = room.meta.cohosts || {};
+        if (msg.on) { if (cs[t.uid]) return; cs[t.uid] = player.uid; sys(`${player.name} сделал ${t.name} хостом`); }
+        else {
+          if (!cs[t.uid] || (room.role(player.uid) !== 'owner' && cs[t.uid] !== player.uid)) return;
+          delete cs[t.uid]; sys(`${player.name} забрал права хоста у ${t.name}`);
+        }
+        writeMeta(room.meta); sendPlayers();
+        break;
+      }
+      case 'transfer': { // отдать свои права хоста другому, у себя они пропадают
+        const myRole = room.role(player.uid);
+        const [, t] = room.byId(msg.id);
+        if (!myRole || !t || !t.uid || t === player) return;
+        const cs = room.meta.cohosts = room.meta.cohosts || {};
+        if (myRole === 'owner') { delete cs[t.uid]; room.meta.owner = t.uid; sys(`${player.name} передал комнату ${t.name}. Теперь ${t.name} главный хост`); }
+        else { if (room.role(t.uid)) return; cs[t.uid] = cs[player.uid]; delete cs[player.uid]; sys(`${player.name} передал права хоста ${t.name}`); }
+        writeMeta(room.meta); sendPlayers();
         break;
       }
       case 'grab': {
@@ -438,6 +516,7 @@ function attach(ws, roomId) {
         break;
       }
       case 'arrange': {
+        if (!isHost()) return ws.send(JSON.stringify({ t: 'sysme', text: 'Раскладывать кусочки может только хост комнаты' }));
         const now = Date.now();
         if (now - (room.lastArrange || 0) < 3000) return;
         room.lastArrange = now;
@@ -457,6 +536,7 @@ function attach(ws, roomId) {
         break;
       }
       case 'ping': {
+        if (!isFinite(msg.x) || !isFinite(msg.y)) return;
         room.broadcast({ t: 'ping', id: player.id, x: +msg.x, y: +msg.y }, null);
         break;
       }
@@ -466,8 +546,7 @@ function attach(ws, roomId) {
   ws.on('close', () => {
     release();
     room.clients.delete(ws);
-    room.broadcast({ t: 'players', players: room.players() });
-    room.broadcast({ t: 'sys', text: player.name + ' вышел' });
+    if (player.ready) { sendPlayers(); sys(player.name + ' вышел'); }
     room.scheduleSave();
     if (room.clients.size === 0) {
       setTimeout(() => { if (room.clients.size === 0 && live.get(room.meta.id) === room) { room.save(); live.delete(room.meta.id); } }, 30000);
