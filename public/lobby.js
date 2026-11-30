@@ -25,24 +25,29 @@
     document.querySelectorAll('[data-pane]').forEach((p) => { p.hidden = p.dataset.pane !== t.dataset.tab; });
   }));
 
+  // источник из картинки/canvas: центрированная обрезка под пропорции сетки
+  function imageSource(name, el, iw, ih, extra) {
+    return Object.assign({
+      kind: 'upload', name, aspect: iw / ih, srcW: iw, srcH: ih, el,
+      draw(w, h) {
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        const ctx = c.getContext('2d'); ctx.imageSmoothingQuality = 'high';
+        const a = w / h, ia = iw / ih;
+        let sw = iw, sh = ih, sx = 0, sy = 0;
+        if (ia > a) { sw = sh * a; sx = (iw - sw) / 2; } else { sh = sw / a; sy = (ih - sh) / 2; }
+        ctx.drawImage(el, sx, sy, sw, sh, 0, 0, w, h);
+        return c;
+      }
+    }, extra);
+  }
+
   function loadFile(file) {
     if (!file || !file.type.startsWith('image/')) { $('create-hint').textContent = 'Это не картинка. Подойдут JPG, PNG или WebP.'; return; }
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       const base = file.name.replace(/\.[^.]+$/, '').slice(0, 60) || 'Моя картинка';
-      setSource({
-        kind: 'upload', name: base, aspect: img.naturalWidth / img.naturalHeight, srcW: img.naturalWidth, srcH: img.naturalHeight,
-        draw(w, h) { // центрированная обрезка под пропорции сетки
-          const c = document.createElement('canvas'); c.width = w; c.height = h;
-          const ctx = c.getContext('2d'); ctx.imageSmoothingQuality = 'high';
-          const a = w / h, ia = img.naturalWidth / img.naturalHeight;
-          let sw = img.naturalWidth, sh = img.naturalHeight, sx = 0, sy = 0;
-          if (ia > a) { sw = sh * a; sx = (img.naturalWidth - sw) / 2; } else { sh = sw / a; sy = (img.naturalHeight - sh) / 2; }
-          ctx.drawImage(img, sx, sy, sw, sh, 0, 0, w, h);
-          return c;
-        }
-      });
+      setSource(imageSource(base, img, img.naturalWidth, img.naturalHeight));
     };
     img.onerror = () => { $('create-hint').textContent = 'Не получилось открыть картинку. Попробуй другой файл.'; };
     img.src = url;
@@ -75,11 +80,59 @@
   // плитки рисуем после первой отрисовки страницы
   requestAnimationFrame(() => setTimeout(() => { buildTiles('gallery', $('tiles-gallery')); buildTiles('darklay', $('tiles-darklay')); }, 30));
 
+  // ---------- улучшение до 4K ----------
+  function showEnhance() {
+    const box = $('enhance'), btn = $('enhance-btn');
+    if (!source || source.kind !== 'upload') { box.hidden = true; return; }
+    box.hidden = false;
+    const p = source.hd ? null : Upscale.plan(source.srcW, source.srcH);
+    box.classList.toggle('done', !!source.hd);
+    if (source.hd) {
+      $('enhance-title').textContent = 'Улучшено до 4K';
+      $('enhance-info').textContent = `${source.hd} → ${source.srcW}×${source.srcH} · нейросеть дорисовала детали`;
+      btn.textContent = 'Вернуть оригинал'; btn.hidden = false;
+    } else if (!p) {
+      $('enhance-title').textContent = 'Уже 4K';
+      $('enhance-info').textContent = `${source.srcW}×${source.srcH}, улучшать не нужно`;
+      btn.hidden = true;
+    } else {
+      $('enhance-title').textContent = 'Улучшить до 4K';
+      $('enhance-info').textContent = `${source.srcW}×${source.srcH} → ${p.ow}×${p.oh} · нейросеть прямо в браузере`;
+      btn.textContent = 'Улучшить'; btn.hidden = false;
+    }
+  }
+  let cancelEnhance = false;
+  $('busy-cancel').addEventListener('click', () => { cancelEnhance = true; $('busy-text').textContent = 'Останавливаем…'; });
+  $('enhance-btn').addEventListener('click', async () => {
+    if (!source || source.kind !== 'upload') return;
+    if (source.hd) { setSource(source.orig); return; }
+    const orig = source;
+    cancelEnhance = false;
+    $('busy').hidden = false; $('busy-bar').hidden = false; $('busy-cancel').hidden = false;
+    $('busy-fill').style.width = '0';
+    try {
+      const c = await Upscale.run(orig.el, orig.srcW, orig.srcH, (f, t) => {
+        $('busy-fill').style.width = (f * 100).toFixed(1) + '%';
+        if (!cancelEnhance) $('busy-text').textContent = t;
+      }, () => cancelEnhance);
+      if (source !== orig) return; // пока считали, выбрали другую картинку
+      setSource(imageSource(orig.name, c, c.width, c.height, { hd: `${orig.srcW}×${orig.srcH}`, orig }));
+      $('create-hint').textContent = 'Фото улучшено до 4K. Создай комнату и отправь ссылку друзьям.';
+    } catch (e) {
+      if (e.message !== 'cancel') $('create-hint').textContent = 'Не получилось улучшить фото: ' + e.message + '. Можно собирать и так.';
+    } finally {
+      $('busy').hidden = true; $('busy-bar').hidden = true; $('busy-cancel').hidden = true;
+      $('busy-text').textContent = 'Режем картинку…';
+    }
+  });
+
+  let srcSeq = 0;
   function setSource(s) {
-    source = s;
+    source = s; s.seq = s.seq || ++srcSeq;
     if (!$('room-name').dataset.touched) $('room-name').value = s.name;
     $('create').disabled = false;
     $('create-hint').textContent = s.kind === 'darklay' ? 'Darklay. Удачи, она понадобится.' : 'Готово. Создай комнату и отправь ссылку друзьям.';
+    showEnhance();
     update();
   }
   $('room-name').addEventListener('input', () => { $('room-name').dataset.touched = '1'; });
@@ -113,6 +166,7 @@
     hint.className = 'hint' + (g.count > 20000 ? ' warn' : '');
     hint.textContent = (g.count > 20000 ? 'Огромный пазл: лучше собирать с компьютера. ' : '') + 'Время сборки: ' + hours + '.';
     let side = targetSide(g.count);
+    if (source && source.hd) side = Math.max(side, Upscale.TARGET);
     if (source && source.srcW) side = Math.min(side, Math.max(source.srcW, source.srcH));
     if (source && source.maxSide) side = Math.min(side, source.maxSide);
     const px = Math.round(side / Math.max(g.cols, g.rows));
@@ -131,7 +185,7 @@
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
     cv.style.width = w + 'px'; cv.style.height = h + 'px';
-    const key = source.name + source.kind + cv.width + 'x' + cv.height;
+    const key = source.seq + ':' + cv.width + 'x' + cv.height;
     if (key !== previewKey) { previewImg = source.draw(cv.width, cv.height); previewKey = key; }
     const ctx = cv.getContext('2d');
     ctx.drawImage(previewImg, 0, 0);
@@ -158,6 +212,7 @@
     if (!source) return;
     const g = PG.gridFor(count, source.aspect);
     let side = targetSide(g.count);
+    if (source.hd) side = Math.max(side, Upscale.TARGET);
     if (source.srcW) side = Math.min(side, Math.max(source.srcW, source.srcH));
     if (source.maxSide) side = Math.min(side, source.maxSide);
     let W = g.cols >= g.rows ? side : Math.round(side * g.cols / g.rows);
@@ -179,6 +234,7 @@
       const res = await fetch('/api/rooms', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: $('room-name').value.trim() || source.name, cols: g.cols, rows: g.rows, image, thumb, kind: source.kind, mode }) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Ошибка');
+      if (data.key) { const keys = roomKeys(); keys[data.id] = data.key; store.set('pa-keys', JSON.stringify(keys)); }
       location.href = '/r/' + data.id;
     } catch (e) {
       $('busy').hidden = true;
@@ -187,6 +243,8 @@
   });
 
   // ---------- список комнат ----------
+  // ключи удаления комнат, которые создали в этом браузере
+  function roomKeys() { try { return JSON.parse(store.get('pa-keys') || '{}') || {}; } catch (e) { return {}; } }
   function roomCard(r) {
     const el = document.createElement('article'); el.className = 'room';
     const th = document.createElement('div'); th.className = 'thumb'; th.style.backgroundImage = `url(/img/${r.thumb})`;
@@ -211,10 +269,11 @@
     del.addEventListener('click', async () => {
       if (!armed) { del.textContent = 'Точно?'; armed = setTimeout(() => { armed = null; del.textContent = 'Удалить'; }, 3000); return; }
       clearTimeout(armed);
-      await fetch('/api/rooms/' + r.id, { method: 'DELETE' });
+      await fetch('/api/rooms/' + r.id, { method: 'DELETE', headers: { 'X-Room-Key': key || '' } });
       loadRooms();
     });
-    acts.append(go, del); info.appendChild(acts);
+    const key = roomKeys()[r.id];
+    acts.append(go); if (key || r.open) acts.append(del); info.appendChild(acts);
     el.appendChild(info);
     return el;
   }

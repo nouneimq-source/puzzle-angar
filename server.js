@@ -8,7 +8,8 @@ const EventEmitter = require('events');
 
 const PORT = process.env.PORT || 3000;
 const PUB = path.join(__dirname, 'public');
-const DATA = path.join(__dirname, 'data');
+// постоянный диск: DATA_DIR, или /data, если хостинг его подключил (Amvera), иначе папка проекта
+const DATA = process.env.DATA_DIR || (fs.existsSync('/data') ? '/data' : path.join(__dirname, 'data'));
 const ROOMS_DIR = path.join(DATA, 'rooms');
 const IMG_DIR = path.join(DATA, 'images');
 fs.mkdirSync(ROOMS_DIR, { recursive: true });
@@ -210,11 +211,17 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 function sendFile(res, file, cache) {
   fs.stat(file, (err, st) => {
     if (err || !st.isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('Не найдено'); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': st.size, 'Cache-Control': cache ? 'public, max-age=31536000, immutable' : 'no-cache' });
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': st.size, 'Cache-Control': cache ? 'public, max-age=31536000, immutable' : 'no-cache', ...SEC });
     fs.createReadStream(file).pipe(res);
   });
 }
-function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(obj)); }
+// браузер не угадывает тип файла сам и не встраивает сайт в чужие страницы
+const SEC = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'SAMEORIGIN', 'Referrer-Policy': 'same-origin' };
+function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', ...SEC }); res.end(JSON.stringify(obj)); }
+function sameKey(a, b) {
+  const x = Buffer.from(String(a || '')), y = Buffer.from(String(b || ''));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
 
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
@@ -233,12 +240,13 @@ function decodeImage(dataUrl) {
 
 function publicMeta(m) {
   const room = live.get(m.id);
-  return { id: m.id, name: m.name, cols: m.cols, rows: m.rows, pieces: m.cols * m.rows, image: m.image, thumb: m.thumb, kind: m.kind, created: m.created, updated: m.updated, progress: room ? room.progress() : (m.progress || 0), online: room ? room.clients.size : 0, completedAt: m.completedAt || null, mode: m.mode || 'real' };
+  return { id: m.id, name: m.name, cols: m.cols, rows: m.rows, pieces: m.cols * m.rows, image: m.image, thumb: m.thumb, kind: m.kind, created: m.created, updated: m.updated, progress: room ? room.progress() : (m.progress || 0), online: room ? room.clients.size : 0, completedAt: m.completedAt || null, mode: m.mode || 'real', open: !m.key };
 }
 
 const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
-  const p = decodeURIComponent(url.pathname);
+  let url, p;
+  try { url = new URL(req.url, 'http://x'); p = decodeURIComponent(url.pathname); }
+  catch (e) { res.writeHead(400); return res.end(); } // кривой адрес раньше ронял весь сервер
   try {
     if (p.startsWith('/poll/')) return await handlePoll(req, res, p, url);
     if (p === '/api/rooms' && req.method === 'GET') {
@@ -253,16 +261,17 @@ const server = http.createServer(async (req, res) => {
       const id = crypto.randomBytes(4).toString('hex');
       fs.writeFileSync(path.join(IMG_DIR, id + '.' + img.ext), img.buf);
       fs.writeFileSync(path.join(IMG_DIR, id + '-t.' + th.ext), th.buf);
-      const meta = { id, name: String(body.name || 'Пазл').slice(0, 60), cols, rows, seed: crypto.randomBytes(4).readUInt32LE(0), image: id + '.' + img.ext, thumb: id + '-t.' + th.ext, kind: ['upload', 'gallery', 'darklay'].includes(body.kind) ? body.kind : 'upload', mode: body.mode === 'real' ? 'real' : 'normal', created: Date.now(), updated: Date.now(), progress: 0, stats: {} };
+      const meta = { id, name: String(body.name || 'Пазл').slice(0, 60), cols, rows, seed: crypto.randomBytes(4).readUInt32LE(0), image: id + '.' + img.ext, thumb: id + '-t.' + th.ext, kind: ['upload', 'gallery', 'darklay'].includes(body.kind) ? body.kind : 'upload', mode: body.mode === 'real' ? 'real' : 'normal', created: Date.now(), updated: Date.now(), progress: 0, stats: {}, key: crypto.randomBytes(16).toString('hex') };
       metas.set(id, meta);
       writeMeta(meta);
-      return json(res, 200, { id });
+      return json(res, 200, { id, key: meta.key }); // ключ удаления знает только создатель
     }
     let m;
     if ((m = /^\/api\/rooms\/([a-f0-9]{8})$/.exec(p))) {
       const meta = metas.get(m[1]);
       if (!meta) return json(res, 404, { error: 'Комната не найдена' });
       if (req.method === 'DELETE') {
+        if (meta.key && !sameKey(req.headers['x-room-key'], meta.key)) return json(res, 403, { error: 'Удалить комнату может только тот, кто её создал' });
         const room = live.get(meta.id);
         if (room) { room.broadcast({ t: 'deleted' }); for (const ws of room.clients.keys()) ws.close(); live.delete(meta.id); if (room.saveTimer) clearTimeout(room.saveTimer); }
         metas.delete(meta.id);
@@ -277,7 +286,8 @@ const server = http.createServer(async (req, res) => {
     if (/^\/r\/[a-f0-9]{8}\/?$/.test(p)) return sendFile(res, path.join(PUB, 'room.html'));
     const file = path.normalize(path.join(PUB, p));
     if (!file.startsWith(PUB)) { res.writeHead(403); return res.end(); }
-    return sendFile(res, file);
+    // нейросеть и модели лежат под версионными путями, их можно кэшировать навсегда
+    return sendFile(res, file, /^\/(vendor|models)\//.test(p));
   } catch (e) {
     console.error(e);
     json(res, e.message === 'too_big' ? 413 : 500, { error: e.message === 'too_big' ? 'Файл слишком большой' : 'Ошибка сервера' });
@@ -289,7 +299,7 @@ const COLORS = 12;
 const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
 
 wss.on('connection', (ws, req) => {
-  const url = new URL(req.url, 'http://x');
+  let url; try { url = new URL(req.url, 'http://x'); } catch (e) { return ws.close(); }
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   attach(ws, url.searchParams.get('room') || '');
