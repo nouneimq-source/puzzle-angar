@@ -20,27 +20,24 @@
   .logo { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--fg); }
   .logo b { font: 900 19px/1 var(--font-display); letter-spacing: .01em; }
   .who { margin-left: auto; display: flex; align-items: center; gap: 10px; }
-  .who input { width: 170px; padding: 7px 10px; }
+  .who input { width: 160px; padding: 7px 10px; }
+  .me-link { margin-left: auto; display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--fg); font-weight: 700; padding: 4px 12px 4px 4px; border: 1px solid var(--line); border-radius: 999px; }
+  .me-link:hover { border-color: var(--accent); }
+  .ava { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font: 800 14px var(--font-body); color: #111; background-size: cover !important; background-position: center !important; flex: none; }
 
   /* ворота ангара: рифлёный металл, на нём трафаретом краска */
-  .hero { position: relative; padding-block: 44px 40px; display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 32px; align-items: end; }
-  .hero::before { content: ""; position: absolute; inset: 14px -20px 10px; z-index: -1; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  .hero { position: relative; padding-block: 34px 26px; }
+  .hero::before { content: ""; position: absolute; inset: 10px -20px 8px; z-index: -1; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line);
     background: repeating-linear-gradient(90deg, #ffffff05 0 2px, transparent 2px 38px, #00000033 38px 40px); }
-  .stencil { margin: 0; font: 900 clamp(40px, 7.2vw, 96px)/.95 var(--font-display); letter-spacing: -.01em; color: var(--accent); text-wrap: balance;
+  .stencil { margin: 0; font: 900 clamp(56px, 11vw, 132px)/.9 var(--font-display); letter-spacing: -.01em; color: var(--accent);
     /* перемычки трафарета и стёртая краска */
     -webkit-mask: repeating-linear-gradient(90deg, #000 0 31px, transparent 31px 34px), var(--wear);
     -webkit-mask-composite: source-in; mask: repeating-linear-gradient(90deg, #000 0 31px, transparent 31px 34px), var(--wear); mask-composite: intersect;
     -webkit-mask-size: auto, 300px; mask-size: auto, 300px; }
-  .stencil span { display: block; color: var(--fg); }
   @media (max-width: 600px) { .stencil { -webkit-mask: var(--wear); mask: var(--wear); -webkit-mask-size: 300px; mask-size: 300px; } }
-  .hero p { color: var(--muted); margin: 0; max-width: 46ch; font-size: 16px; }
-  .hero .steps { display: grid; gap: 10px; margin-top: 18px; padding: 0; list-style: none; counter-reset: st; }
-  .hero .steps li { counter-increment: st; display: grid; grid-template-columns: 26px 1fr; gap: 10px; color: var(--fg); font-size: 14.5px; }
-  .hero .steps li::before { content: counter(st); font: 700 12px/26px var(--font-display); text-align: center; color: var(--accent-ink); background: var(--accent); height: 26px; clip-path: polygon(0 0, 100% 0, 100% 70%, 70% 100%, 0 100%); }
-  @media (max-width: 860px) { .hero { grid-template-columns: 1fr; padding-block: 28px; } }
 
-  .studio { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 18px; padding-bottom: 48px; }
-  @media (max-width: 900px) { .studio { grid-template-columns: 1fr; } }
+  .studio, .hero h1 { max-width: 760px; margin-inline: auto; }
+  .studio { padding-bottom: 56px; }
   /* верстак: панель из крашеного металла с заклёпками в углах */
   .card { position: relative; background: linear-gradient(var(--panel), var(--bg-2)); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
   .card::before { content: ""; position: absolute; inset: 7px; pointer-events: none; background:
@@ -117,39 +114,6 @@
   .create-row input { flex: 1 1 200px; }
   .create-row .btn { flex: 0 0 auto; padding: 12px 24px; font-family: var(--font-display); }
 
-  /* раскрой: картинка на чертёжном столе */
-  .preview { display: grid; grid-template-rows: auto 1fr auto; }
-  .preview-head { display: flex; justify-content: space-between; align-items: center; padding: 15px 20px; border-bottom: 1px solid var(--line); gap: 10px; }
-  .preview-stage { position: relative; display: grid; place-items: center; padding: 24px; min-height: 360px; background:
-     linear-gradient(#a9cf720a 1px, transparent 1px) 0 0/24px 24px, linear-gradient(90deg, #a9cf720a 1px, transparent 1px) 0 0/24px 24px, #0b120d; }
-  .preview-stage canvas { max-width: 100%; max-height: 460px; box-shadow: 0 0 0 1px #ffffff14, 0 22px 40px #000a; }
-  .preview-empty { color: var(--muted); text-align: center; max-width: 30ch; }
-  .preview-foot { padding: 12px 20px; border-top: 1px solid var(--line); font: 500 12.5px var(--font-body); color: var(--muted); display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
-
-  /* боксы ангара: комнаты */
-  section.rooms { padding-block: 8px 64px; }
-  .sec-head { display: flex; align-items: end; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
-  .sec-head h2 { font: 900 26px/1.1 var(--font-display); margin: 0; }
-  .join { display: flex; gap: 8px; }
-  .join input { width: 230px; }
-  .room-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
-  .room { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; display: grid; grid-template-rows: auto 1fr; }
-  .room .thumb { position: relative; aspect-ratio: 16/10; background: var(--bg-2) center/cover no-repeat; }
-  .room .thumb::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, transparent 55%, #0e1510e6); }
-  .room .bay { position: absolute; right: 10px; bottom: 4px; z-index: 1; font: 900 30px/1 var(--font-display); color: var(--accent); opacity: .9;
-    -webkit-mask: repeating-linear-gradient(90deg, #000 0 11px, transparent 11px 13px); mask: repeating-linear-gradient(90deg, #000 0 11px, transparent 11px 13px); }
-  .room .badge { position: absolute; top: 8px; left: 8px; display: flex; gap: 5px; flex-wrap: wrap; z-index: 1; }
-  .room .badge span { font: 700 11px/1 var(--font-body); padding: 5px 7px; border-radius: 2px; background: #000000b3; color: #fff; }
-  .room .badge .live { background: var(--accent); color: var(--accent-ink); }
-  .room .badge .done { background: var(--fg); color: var(--bg); }
-  .room .info { padding: 12px 14px 14px; display: grid; gap: 10px; }
-  .room h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
-  .room .meta { display: flex; justify-content: space-between; font: 500 12.5px var(--font-body); color: var(--muted); font-variant-numeric: tabular-nums; }
-  .bar { height: 6px; background: var(--bg-2); overflow: hidden; border-radius: 1px; }
-  .bar > i { display: block; height: 100%; background: repeating-linear-gradient(-45deg, var(--accent) 0 6px, var(--accent-2) 6px 12px); }
-  .room .acts { display: flex; gap: 8px; }
-  .room .acts a { flex: 1; text-decoration: none; }
-  .empty-rooms { padding: 34px; text-align: center; border: 2px dashed var(--line); border-radius: 4px; color: var(--muted); }
 
   .busy { position: fixed; inset: 0; background: #0a100cdb; display: grid; place-items: center; z-index: 50; text-align: center; }
   .busy b { font: 700 20px var(--font-display); display: block; margin-top: 16px; }
@@ -170,22 +134,13 @@
       <svg width="36" height="36" viewBox="0 0 38 38" aria-hidden="true"><path d="M3 17 19 5l16 12v18H3z" fill="#a9cf72"/><path d="M9 35V20h20v15" fill="#0e1510"/><path d="M9 23h20M9 26.5h20M9 30h20" stroke="#2d3f33" stroke-width="1.2"/><path d="M14 22h5v3a2 2 0 1 0 0 3.4V33h-5z" fill="#a9cf72"/></svg>
       <b>Puzzle Angar</b>
     </a>
-    <label class="who"><span class="label">Твоё имя</span><input id="nick" type="text" maxlength="24" autocomplete="nickname"></label>
+    <div class="who" id="guest"><input id="nick" type="text" maxlength="24" autocomplete="nickname" aria-label="Ник" title="Ник для игры без аккаунта"><a class="btn" href="/profile">Войти</a></div>
+    <a class="me-link" id="me-link" href="/profile" hidden><span class="ava" id="me-ava"></span><span id="me-nick"></span></a>
   </header>
 </div>
 <div class="hazard"></div>
 <div class="wrap">
-  <div class="hero">
-    <h1 class="stencil">Пазлы<span>на всю компанию</span></h1>
-    <div>
-      <p>Своя фотка, страны или еда из галереи. От 6 до 100&nbsp;000 кусочков, собираете одновременно и видите руки друг друга.</p>
-      <ol class="steps">
-        <li>Выбери картинку и сколько кусочков</li>
-        <li>Создай комнату</li>
-        <li>Кинь ссылку друзьям</li>
-      </ol>
-    </div>
-  </div>
+  <div class="hero"><h1 class="stencil">Пазлы</h1></div>
 
   <div class="studio">
     <div class="card">
@@ -237,7 +192,7 @@
           <span class="label">Режим</span>
           <div class="modes" id="modes">
             <button type="button" class="mode-opt" data-mode="normal" aria-pressed="true"><b>Обычный</b><small>Кусок, поставленный на своё место, фиксируется и больше не двигается</small></button>
-            <button type="button" class="mode-opt" data-mode="real" aria-pressed="false"><b>Реализм</b><small>Никаких подсказок: всё как с настоящим пазлом на столе</small></button>
+            <button type="button" class="mode-opt" data-mode="real" aria-pressed="false"><b>Реализм</b><small>Кусочки лежат повёрнутыми, их надо крутить. Ничего не фиксируется</small></button>
           </div>
         </div>
 
@@ -249,22 +204,8 @@
       </div>
     </div>
 
-    <div class="card preview">
-      <div class="preview-head"><span class="label">Как будет нарезано</span><span class="label" id="grid-label"></span></div>
-      <div class="preview-stage" id="stage"><div class="preview-empty" id="preview-empty">Выбери картинку, и здесь появится раскрой на кусочки.</div><canvas id="preview" hidden></canvas></div>
-      <div class="preview-foot"><span id="foot-left"></span><span id="foot-right"></span></div>
-    </div>
   </div>
 
-  <section class="rooms">
-    <div class="sec-head">
-      <h2>Боксы ангара</h2>
-      <form class="join" id="join-form"><input id="join-code" type="text" placeholder="Ссылка или код комнаты" aria-label="Ссылка или код комнаты"><button class="btn">Войти</button></form>
-    </div>
-    <div class="room-grid" id="rooms"></div>
-  </section>
-
-  <footer><span>Комнаты и прогресс хранятся на сервере: можно уйти и вернуться позже.</span><span>Фото в галерее без авторских прав (CC0 и общественное достояние).</span></footer>
 </div>
 <div class="busy" id="busy" hidden><div><div class="spinner"></div><b id="busy-text">Режем картинку…</b><div class="busy-bar" id="busy-bar" hidden><i id="busy-fill"></i></div><button type="button" class="btn ghost" id="busy-cancel" hidden>Отмена</button></div></div>
 

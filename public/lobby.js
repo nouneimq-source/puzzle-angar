@@ -1,4 +1,4 @@
-// Лобби: выбор картинки, количество кусочков, создание комнаты, список комнат
+// Лобби: выбор картинки, количество кусочков, создание комнаты
 (function () {
   const $ = (id) => document.getElementById(id);
   const fmt = (n) => n.toLocaleString('ru-RU');
@@ -13,6 +13,15 @@
   let uid = store.get('pa_uid');
   if (!/^[a-f0-9]{32}$/.test(uid || '')) { uid = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join(''); store.set('pa_uid', uid); }
   $('nick').addEventListener('change', () => { const v = $('nick').value.trim(); if (v) store.set('pa_name', v); });
+  // аккаунт: вместо поля ника — аватар и ник со ссылкой на профиль
+  fetch('/api/me', { cache: 'no-store' }).then((r) => r.json()).then(({ user }) => {
+    if (!user) return;
+    $('guest').hidden = true;
+    const a = $('me-link'); a.hidden = false;
+    $('me-nick').textContent = user.nick;
+    const av = $('me-ava'); av.style.background = user.color;
+    if (user.avatar) { av.style.backgroundImage = `url(${user.avatar})`; av.textContent = ''; } else av.textContent = (user.nick[0] || '?').toUpperCase();
+  }).catch(() => {});
 
   // ---------- выбор источника ----------
   let source = null; // { kind, name, aspect, draw(w,h)->canvas, maxSide }
@@ -204,60 +213,23 @@
 
   function targetSide(n) { return n <= 2000 ? 3072 : n <= 20000 ? 4096 : 6144; }
 
-  let previewImg = null, previewKey = '';
   function update() {
     const aspect = source ? source.aspect : 3 / 2;
     const g = PG.gridFor(count, aspect);
     $('count-big').innerHTML = '';
     $('count-big').append(fmt(g.count));
-    const small = document.createElement('small'); small.textContent = 'шт.'; $('count-big').append(small);
+    const small = document.createElement('small'); small.textContent = `шт., ${g.cols} × ${g.rows}`; $('count-big').append(small);
     document.querySelectorAll('#presets button').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.n === count));
-    $('grid-label').textContent = `${g.cols} × ${g.rows}`;
-    const hours = g.count < 60 ? 'пара минут' : g.count < 300 ? 'минут 15–30' : g.count < 1500 ? 'вечер' : g.count < 10000 ? 'несколько вечеров' : g.count < 40000 ? 'пара недель всей компанией' : 'это уже легенда';
-    const hint = $('count-hint');
-    hint.className = 'hint' + (g.count > 20000 ? ' warn' : '');
-    hint.textContent = (g.count > 20000 ? 'Огромный пазл: лучше собирать с компьютера. ' : '') + 'Время сборки: ' + hours + '.';
     let side = targetSide(g.count);
     if (source && source.hd) side = Math.max(side, Upscale.TARGET);
     if (source && source.srcW) side = Math.min(side, Math.max(source.srcW, source.srcH));
     if (source && source.maxSide) side = Math.min(side, source.maxSide);
     const px = Math.round(side / Math.max(g.cols, g.rows));
-    $('foot-left').textContent = source ? `Кусочек около ${px} px` : '';
-    $('foot-right').textContent = source ? (px < 12 ? 'кусочки мелкие: картинка станет мозаикой' : '') : '';
-    drawPreview(g);
+    const hint = $('count-hint');
+    const tiny = source && px < 12;
+    hint.className = 'hint' + (g.count > 20000 || tiny ? ' warn' : '');
+    hint.textContent = tiny ? `Кусочки по ${px} px: картинка станет мозаикой. Возьми меньше кусочков или картинку побольше.` : (g.count > 20000 ? 'Огромный пазл, лучше собирать с компьютера.' : '');
   }
-
-  function drawPreview(g) {
-    if (!source) return;
-    const cv = $('preview');
-    const box = $('stage').getBoundingClientRect();
-    const maxW = Math.max(200, box.width - 44), maxH = 460;
-    let w = maxW, h = w * g.rows / g.cols;
-    if (h > maxH) { h = maxH; w = h * g.cols / g.rows; }
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-    cv.style.width = w + 'px'; cv.style.height = h + 'px';
-    const key = source.seq + ':' + cv.width + 'x' + cv.height;
-    if (key !== previewKey) { previewImg = source.draw(cv.width, cv.height); previewKey = key; }
-    const ctx = cv.getContext('2d');
-    ctx.drawImage(previewImg, 0, 0);
-    const S = cv.width / g.cols;
-    ctx.lineWidth = Math.max(0.6, Math.min(2, S / 30)) * dpr * 0.8;
-    if (g.count <= 4000) {
-      const E = PG.makeEdges(g.cols, g.rows, 12345);
-      ctx.beginPath();
-      for (let p = 0; p < g.count; p++) PG.piecePath(ctx, E, p, (p % g.cols) * S, ((p / g.cols) | 0) * S, S);
-      ctx.strokeStyle = '#0009'; ctx.stroke();
-      ctx.strokeStyle = '#fff6'; ctx.lineWidth *= 0.5; ctx.stroke();
-    } else {
-      ctx.strokeStyle = '#0000004d'; ctx.beginPath();
-      for (let c = 1; c < g.cols; c++) { ctx.moveTo(c * S, 0); ctx.lineTo(c * S, cv.height); }
-      for (let r = 1; r < g.rows; r++) { ctx.moveTo(0, r * S); ctx.lineTo(cv.width, r * S); }
-      ctx.stroke();
-    }
-    cv.hidden = false; $('preview-empty').hidden = true;
-  }
-  let rT; window.addEventListener('resize', () => { clearTimeout(rT); rT = setTimeout(update, 120); });
 
   // ---------- создание комнаты ----------
   $('create').addEventListener('click', async () => {
@@ -294,59 +266,7 @@
     }
   });
 
-  // ---------- список комнат ----------
-  // ключи удаления комнат, которые создали в этом браузере
   function roomKeys() { try { return JSON.parse(store.get('pa-keys') || '{}') || {}; } catch (e) { return {}; } }
-  function roomCard(r) {
-    const el = document.createElement('article'); el.className = 'room';
-    const th = document.createElement('div'); th.className = 'thumb'; th.style.backgroundImage = `url(/img/${r.thumb})`;
-    const badge = document.createElement('div'); badge.className = 'badge';
-    const addB = (txt, cls) => { const s = document.createElement('span'); s.textContent = txt; if (cls) s.className = cls; badge.appendChild(s); };
-    if (r.online) addB(`${r.online} в ангаре` + (r.max ? ` из ${r.max}` : ''), 'live');
-    else if (r.max) addB(`до ${r.max} человек`);
-    if (r.completedAt) addB('Собран', 'done');
-    if (r.kind === 'darklay') addB('Darklay');
-    addB(r.mode === 'normal' ? 'Обычный' : 'Реализм');
-    const bay = document.createElement('div'); bay.className = 'bay'; bay.textContent = r.id.slice(0, 3).toUpperCase(); bay.title = 'Код комнаты: ' + r.id;
-    th.append(badge, bay); el.appendChild(th);
-    const info = document.createElement('div'); info.className = 'info';
-    const h = document.createElement('h3'); h.textContent = r.name; info.appendChild(h);
-    const meta = document.createElement('div'); meta.className = 'meta';
-    const a = document.createElement('span'); a.textContent = `${fmt(r.pieces)} кусочков`;
-    const b = document.createElement('span'); b.textContent = `${Math.floor(r.progress * 100)}%`;
-    meta.append(a, b); info.appendChild(meta);
-    const bar = document.createElement('div'); bar.className = 'bar'; const bi = document.createElement('i'); bi.style.width = (r.progress * 100) + '%'; bar.appendChild(bi); info.appendChild(bar);
-    const acts = document.createElement('div'); acts.className = 'acts';
-    const go = document.createElement('a'); go.className = 'btn primary'; go.href = '/r/' + r.id; go.textContent = r.completedAt ? 'Посмотреть' : 'Собирать';
-    const del = document.createElement('button'); del.className = 'btn ghost danger'; del.textContent = 'Удалить';
-    let armed = null;
-    del.addEventListener('click', async () => {
-      if (!armed) { del.textContent = 'Точно?'; armed = setTimeout(() => { armed = null; del.textContent = 'Удалить'; }, 3000); return; }
-      clearTimeout(armed);
-      await fetch('/api/rooms/' + r.id, { method: 'DELETE', headers: { 'X-Room-Key': key || '' } });
-      loadRooms();
-    });
-    const key = roomKeys()[r.id];
-    acts.append(go); if (key || r.open) acts.append(del); info.appendChild(acts);
-    el.appendChild(info);
-    return el;
-  }
-  async function loadRooms() {
-    try {
-      const list = await (await fetch('/api/rooms')).json();
-      const box = $('rooms'); box.innerHTML = '';
-      if (!list.length) { const e = document.createElement('div'); e.className = 'empty-rooms'; e.textContent = 'Все боксы свободны. Создай первую комнату выше.'; box.appendChild(e); return; }
-      for (const r of list) box.appendChild(roomCard(r));
-    } catch (e) {}
-  }
-  loadRooms(); setInterval(loadRooms, 10000);
-
-  $('join-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const m = /([a-f0-9]{8})\/?$/.exec($('join-code').value.trim());
-    if (m) location.href = '/r/' + m[1];
-    else $('join-code').value = '';
-  });
 
   update();
 })();

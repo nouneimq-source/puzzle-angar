@@ -1,7 +1,10 @@
 // Общая геометрия кусочков: генерация замков, контур для 2D-canvas и SDF для попадания курсора.
 // Те же формулы повторены во фрагментном шейдере room.js — менять синхронно.
 (function () {
-  const TAB = { cy: 0.225, r: 0.165, nw: 0.1, margin: 0.44 };
+  // Классическая форма замка: строго по центру ребра, головка шире шейки.
+  // Глубина ≤ 0.35 и полуширина ≤ 0.14, поэтому пазы на соседних рёбрах никогда не пересекаются
+  // и у кусочка не бывает тонких перемычек и оторванных углов.
+  const TAB = { cy: 0.2, r: 0.135, nw: 0.082, ny: 0.045, nh: 0.07, k: 0.035, margin: 0.38 };
 
   function rng(seed) {
     let a = seed >>> 0;
@@ -18,7 +21,7 @@
     return { cols, rows, count: cols * rows };
   }
 
-  // Замки: значение ребра = знак * (1 + j), j ∈ [0,1) задаёт сдвиг и размер выступа.
+  // Замки: значение ребра = знак * (1 + j), j ∈ [0,1) задаёт небольшую разницу в размере выступа.
   // Возвращает Float32Array(4N): верх, право, низ, лево. +1 — выступ, −1 — паз, 0 — ровный край.
   function makeEdges(cols, rows, seed) {
     const R = rng(seed);
@@ -37,7 +40,7 @@
   }
 
   const fract = (x) => x - Math.floor(x);
-  function edgeParams(e) { const j = Math.abs(e) - 1; return { s: Math.sign(e), shift: (j - 0.5) * 0.14, sc: 0.9 + 0.2 * fract(j * 7.31) }; }
+  function edgeParams(e) { const j = Math.abs(e) - 1; return { s: Math.sign(e), shift: 0, sc: 0.97 + 0.06 * fract(j * 7.31) }; }
 
   function sdBox(px, py, bx, by) {
     const dx = Math.abs(px) - bx, dy = Math.abs(py) - by;
@@ -48,8 +51,8 @@
   function tabSd(qx, qy, sc) {
     qx /= sc; qy /= sc;
     const head = Math.hypot(qx, qy - TAB.cy) - TAB.r;
-    const neck = sdBox(qx, qy - 0.06, TAB.nw, 0.09);
-    return smin(head, neck, 0.04) * sc;
+    const neck = sdBox(qx, qy - TAB.ny, TAB.nw, TAB.nh);
+    return smin(head, neck, TAB.k) * sc;
   }
   // Расстояние со знаком от точки (u,v) в координатах кусочка до его контура (<0 — внутри)
   function pieceSd(E, p, u, v) {

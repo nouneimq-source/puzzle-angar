@@ -23,23 +23,52 @@
   let meta, N = 0, cols = 0, rows = 0, E, me = null;
   let groupOf, groups = new Map();
   let order, slot, inst;
-  const ST = 9;
+  const ST = 10; // x, y, col, row, 4 замка, флаг подсветки, поворот
   const players = new Map();
   const cursors = new Map();
   const pings = [];
   const remoteMoving = new Set();
   let stats = {};
   let edgeMode = false, ghost = false;
-  let bgIdx = +(store.get('pa_bg') || 0) % BGS.length;
-  // настройки: громкость тихая по умолчанию, остальное включено
-  const S = {
-    vol: store.get('pa_vol') === null ? 0.35 : Math.max(0, Math.min(1, +store.get('pa_vol') || 0)),
-    others: store.get('pa_snd_others') !== '0',
-    cursors: store.get('pa_cursors') !== '0',
-    names: store.get('pa_names') !== '0',
-    chatToasts: store.get('pa_chat_toasts') !== '0',
+  // ---------- настройки ----------
+  // У аккаунта хранятся на сервере, у гостя — только пока открыта вкладка (sessionStorage).
+  const DEF = {
+    vol: 0.35, others: true, cursors: true, names: true, chatToasts: true,
+    texture: 'matte', bg: 0, hint: 0.22, cursorSize: 1,
+    keys: { hint: 'Space', edges: 'KeyE', fit: 'KeyF', pic: 'KeyP', rotCW: 'KeyR', rotCCW: 'KeyQ', chat: 'Enter', zoomIn: 'Equal', zoomOut: 'Minus', settings: 'KeyO' },
+    wheelRotate: true, dblRotate: true,
+    ui: { scale: 1, opacity: 0.92, panels: {} },
   };
-  let myRole, maxPlayers = 0;
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  function merge(base, over) {
+    if (!over || typeof over !== 'object') return base;
+    for (const k of Object.keys(base)) {
+      if (!(k in over)) continue;
+      if (base[k] && typeof base[k] === 'object' && !Array.isArray(base[k])) base[k] = merge(base[k], over[k]);
+      else if (typeof over[k] === typeof base[k]) base[k] = over[k];
+    }
+    return base;
+  }
+  let S = clone(DEF);
+  try { const g = JSON.parse(sessionStorage.getItem('pa_settings') || 'null'); if (g) S = loadSettings(g); } catch (e) {}
+  function loadSettings(o) {
+    const r = merge(clone(DEF), o);
+    if (o && o.ui && o.ui.panels && typeof o.ui.panels === 'object') r.ui.panels = o.ui.panels; // панели — свободный словарь
+    return r;
+  }
+  let account = null, saveT = null;
+  function saveSettings() {
+    try { sessionStorage.setItem('pa_settings', JSON.stringify(S)); } catch (e) {}
+    if (!account) return;
+    clearTimeout(saveT);
+    saveT = setTimeout(() => { fetch('/api/me/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(S) }).catch(() => {}); }, 700);
+  }
+  let bgIdx = 0;
+  let myRole, maxPlayers = 0, hintHeld = false;
+  const colorOf = (p) => (p && /^#[0-9a-f]{6}$/i.test(p.color || '') ? p.color : PCOL[((p && p.slot) || 0) % 12]);
+  // поворот вектора на k четвертей по часовой (y вниз) — те же формулы на сервере
+  const rotv = (k, x, y) => { k &= 3; return k === 0 ? [x, y] : k === 1 ? [-y, x] : k === 2 ? [-x, -y] : [y, -x]; };
+  const STYLE = { flat: 0, matte: 1, gloss: 2, card: 3 };
   let dLo = Infinity, dHi = -1, needs = true, fullUpload = true;
 
   // ---------- WebGL (WebGL2, а на старых устройствах — WebGL1) ----------
@@ -65,31 +94,36 @@
   #endif
   `;
   const VS = `
-  attribute vec2 aCorner; attribute vec4 aPos; attribute vec4 aEdge; attribute float aFlag;
+  attribute vec2 aCorner; attribute vec4 aPos; attribute vec4 aEdge; attribute vec2 aFlag;
   uniform vec2 uCam; uniform float uZoom; uniform vec2 uRes; uniform vec2 uGrid; uniform vec3 uColors[13];
   varying vec2 vLocal; varying vec2 vUV; varying vec4 vEdge; varying float vFlag; varying vec3 vHold;
-  const float M = 0.44;
+  const float M = 0.38;
   void main(){
     vLocal = vec2(0.); vUV = vec2(0.); vEdge = vec4(0.); vFlag = 0.; vHold = vec3(0.);
-    if (aFlag < -0.5) { gl_Position = vec4(-9., -9., 0., 1.); return; }
+    if (aFlag.x < -0.5) { gl_Position = vec4(-9., -9., 0., 1.); return; }
     vec2 local = mix(vec2(-M), vec2(1.0 + M), aCorner);
-    vec2 s = (aPos.xy + local - uCam) * uZoom;
+    // поворот кусочка на четверти оборота (реализм)
+    vec2 lr = local;
+    if (aFlag.y > 2.5) lr = vec2(local.y, -local.x);
+    else if (aFlag.y > 1.5) lr = -local;
+    else if (aFlag.y > 0.5) lr = vec2(-local.y, local.x);
+    vec2 s = (aPos.xy + lr - uCam) * uZoom;
     vec2 ndc = s / uRes * 2.0 - 1.0;
     gl_Position = vec4(ndc.x, -ndc.y, 0., 1.);
-    vLocal = local; vUV = (aPos.zw + local) / uGrid; vEdge = aEdge; vFlag = aFlag;
-    if (aFlag > 0.5) vHold = uColors[int(aFlag + 0.5) - 1];
+    vLocal = local; vUV = (aPos.zw + local) / uGrid; vEdge = aEdge; vFlag = aFlag.x;
+    if (aFlag.x > 0.5) vHold = uColors[int(aFlag.x + 0.5) - 1];
   }`;
   const FS = PREC + `
   varying vec2 vLocal; varying vec2 vUV; varying vec4 vEdge; varying float vFlag; varying vec3 vHold;
-  uniform sampler2D uTex; uniform float uZoom;
+  uniform sampler2D uTex; uniform float uZoom; uniform float uStyle;
   float sdBox(vec2 p, vec2 b){ vec2 d = abs(p) - b; return length(max(d, 0.)) + min(max(d.x, d.y), 0.); }
   float smin(float a, float b, float k){ float h = clamp(.5 + .5 * (b - a) / k, 0., 1.); return mix(b, a, h) - k * h * (1. - h); }
-  float tabSd(vec2 q, float sc){ q /= sc; float head = length(q - vec2(0., .225)) - .165; float neck = sdBox(q - vec2(0., .06), vec2(.1, .09)); return smin(head, neck, .04) * sc; }
+  // форма замка — те же числа, что в geom.js (TAB)
+  float tabSd(vec2 q, float sc){ q /= sc; float head = length(q - vec2(0., .2)) - .135; float neck = sdBox(q - vec2(0., .045), vec2(.082, .07)); return smin(head, neck, .035) * sc; }
   float edgeSd(float d, float e, vec2 q){
     if (e == 0.) return d;
     float s = sign(e); float j = abs(e) - 1.;
-    q.x -= (j - .5) * .14;
-    float t = tabSd(vec2(q.x, s > 0. ? q.y : -q.y), .9 + .2 * fract(j * 7.31));
+    float t = tabSd(vec2(q.x, s > 0. ? q.y : -q.y), .97 + .06 * fract(j * 7.31));
     return s > 0. ? min(d, t) : max(d, -t);
   }
   float sd(vec2 p){
@@ -107,15 +141,33 @@
     if (a <= 0.) discard;
     vec3 col = texture2D(uTex, vUV).rgb;
     float detail = smoothstep(5., 22., uZoom);
-    if (detail > 0.) {
+    // uStyle: 0 обычная (плоская), 1 матовая, 2 глянцевая, 3 картон
+    if (uStyle > 0.5 && detail > 0.) {
       float e = 0.003;
       vec2 g = vec2(sd(vLocal + vec2(e, 0.)) - d, sd(vLocal + vec2(0., e)) - d);
       vec2 n = g / max(length(g), 1e-6);
       float bw = max(0.07, 2.5 * px);
       float rim = 1.0 - clamp(-d / bw, 0., 1.);
       float light = dot(n, vec2(-0.7071, -0.7071));
-      col += rim * light * 0.32 * detail;
-      col *= 1.0 - (1.0 - clamp(-d / (1.3 * px), 0., 1.)) * 0.45 * detail;
+      float k = uStyle > 1.5 && uStyle < 2.5 ? 0.42 : (uStyle > 2.5 ? 0.18 : 0.28);
+      col += rim * light * k * detail;
+      col *= 1.0 - (1.0 - clamp(-d / (1.3 * px), 0., 1.)) * 0.4 * detail;
+      if (uStyle > 1.5 && uStyle < 2.5) {
+        // глянец: блик вдоль верхней левой кромки и мягкий отсвет по диагонали
+        float spec = pow(max(light, 0.), 6.) * rim;
+        col += vec3(spec * 0.55 * detail);
+        float sheen = smoothstep(0.25, 0.0, abs(vLocal.x + vLocal.y - 0.75)) * 0.06;
+        col += vec3(sheen * detail);
+      }
+      if (uStyle > 2.5) {
+        // картон: зерно бумаги и чуть приглушённый цвет
+        vec2 gp = floor(vUV * 1600.0);
+        float nz = fract(sin(dot(gp, vec2(12.9898, 78.233))) * 43758.5453);
+        col = mix(col, vec3(dot(col, vec3(.299, .587, .114))), 0.12) * (0.95 + 0.09 * nz);
+      }
+    } else if (uStyle < 0.5) {
+      // обычная: только тонкая линия реза, без объёма и теней
+      col *= 1.0 - (1.0 - clamp(-d / (1.0 * px), 0., 1.)) * 0.35 * detail;
     }
     if (vFlag > 0.5) {
       float ring = 1.0 - clamp(-d / max(0.06, 2.5 * px), 0., 1.);
@@ -154,7 +206,7 @@
   function bindPieces() {
     bindQuad();
     gl.bindBuffer(gl.ARRAY_BUFFER, ibuf);
-    [[1, 4, 0], [2, 4, 16], [3, 1, 32]].forEach(([i, size, off]) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, size, gl.FLOAT, false, S4, off); divisor(i, 1); });
+    [[1, 4, 0], [2, 4, 16], [3, 2, 32]].forEach(([i, size, off]) => { gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, size, gl.FLOAT, false, S4, off); divisor(i, 1); });
   }
   function unbindPieces() { for (let i = 1; i <= 3; i++) { divisor(i, 0); gl.disableVertexAttribArray(i); } }
   const tex = gl.createTexture();
@@ -216,7 +268,7 @@
     for (let s = 0; s < N; s++) {
       const k = s * ST; if (inst[k + 8] < -0.5) continue;
       const x = inst[k], y = inst[k + 1];
-      if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y;
+      if (x - 1 < x0) x0 = x - 1; if (y - 1 < y0) y0 = y - 1; if (x > x1) x1 = x; if (y > y1) y1 = y;
     }
     x0 = Math.min(x0, 0); y0 = Math.min(y0, 0); x1 = Math.max(x1 + 1, cols); y1 = Math.max(y1 + 1, rows);
     const padTop = 70 * dpr, padBot = 70 * dpr, pad = 20 * dpr;
@@ -231,15 +283,17 @@
   function flagFor(G) {
     if (edgeMode && !G.edge) return -1;
     if (G.flash) return 13;
-    if (G.holder) { const pl = players.get(G.holder); return 1 + (pl ? pl.color % 12 : 0); }
+    if (G.holder) { const pl = players.get(G.holder); return 1 + (pl ? (pl.slot || 0) % 12 : 0); }
     return 0;
   }
   function mark(s) { if (s < dLo) dLo = s; if (s > dHi) dHi = s; needs = true; }
   function writeGroup(G) {
     const f = flagFor(G);
+    const rot = G.rot || 0;
     for (const p of G.pieces) {
       const s = slot[p], k = s * ST;
-      inst[k] = G.x + (p % cols); inst[k + 1] = G.y + ((p / cols) | 0); inst[k + 8] = f;
+      const [ox, oy] = rotv(rot, p % cols, (p / cols) | 0);
+      inst[k] = G.x + ox; inst[k + 1] = G.y + oy; inst[k + 8] = f; inst[k + 9] = rot;
       mark(s);
     }
   }
@@ -248,7 +302,8 @@
       const p = order[s], k = s * ST, G = groups.get(groupOf[p]);
       const c = p % cols, r = (p / cols) | 0;
       slot[p] = s;
-      inst[k] = G.x + c; inst[k + 1] = G.y + r; inst[k + 2] = c; inst[k + 3] = r;
+      const [ox, oy] = rotv(G.rot || 0, c, r);
+      inst[k] = G.x + ox; inst[k + 1] = G.y + oy; inst[k + 2] = c; inst[k + 3] = r; inst[k + 9] = G.rot || 0;
       inst[k + 4] = E[p * 4]; inst[k + 5] = E[p * 4 + 1]; inst[k + 6] = E[p * 4 + 2]; inst[k + 7] = E[p * 4 + 3];
       inst[k + 8] = flagFor(G);
     }
@@ -279,7 +334,8 @@
     for (let s = N - 1; s >= 0; s--) {
       const k = s * ST;
       if (inst[k + 8] < -0.5) continue;
-      const u = wx - inst[k], v = wy - inst[k + 1];
+      // в систему координат кусочка: обратный поворот
+      const [u, v] = rotv((4 - inst[k + 9]) & 3, wx - inst[k], wy - inst[k + 1]);
       if (u < -M || v < -M || u > 1 + M || v > 1 + M) continue;
       const p = order[s];
       // зафиксированные на поле кусочки не берутся: клик по ним двигает стол
@@ -301,8 +357,8 @@
     groupOf = new Int32Array(m.state.groupOf);
     groups = new Map();
     const g = m.state.groups;
-    const gs = m.state.v === 2 ? 4 : 3;
-    for (let i = 0; i < g.length; i += gs) groups.set(g[i], { x: g[i + 1], y: g[i + 2], pieces: [], holder: null, edge: false, flash: false, tx: 0, ty: 0, locked: gs === 4 && g[i + 3] === 1 });
+    const gs = m.state.v === 3 ? 5 : m.state.v === 2 ? 4 : 3;
+    for (let i = 0; i < g.length; i += gs) groups.set(g[i], { x: g[i + 1], y: g[i + 2], pieces: [], holder: null, edge: false, flash: false, tx: 0, ty: 0, locked: gs >= 4 && g[i + 3] === 1, rot: gs === 5 ? g[i + 4] & 3 : 0 });
     for (let p = 0; p < N; p++) { const G = groups.get(groupOf[p]); G.pieces.push(p); if (!G.edge && isEdgePiece(p)) G.edge = true; }
     for (let i = 0; i < m.holders.length; i += 2) { const G = groups.get(m.holders[i]); if (G) G.holder = m.holders[i + 1]; }
     setPlayers(m.players);
@@ -319,6 +375,8 @@
     $('name').textContent = meta.name;
     $('mode-chip').textContent = meta.mode === 'normal' ? 'Обычный' : 'Реализм';
     $('mode-chip').title = meta.mode === 'normal' ? 'Кусок на своём месте фиксируется' : 'Никаких подсказок: всё как в жизни';
+    document.body.dataset.mode = meta.mode;
+    if (window.__roomApi && window.__roomApi.updateHelp) window.__roomApi.updateHelp();
     updateProgress();
   }
 
@@ -408,6 +466,8 @@
       }
       case 'move': {
         const G = groups.get(m.g); if (!G) return;
+        // повернули: без плавного перелёта, сразу на новое место
+        if ((m.r || 0) !== (G.rot || 0)) { G.rot = m.r || 0; G.x = m.x; G.y = m.y; remoteMoving.delete(m.g); writeGroup(G); break; }
         G.tx = m.x; G.ty = m.y; remoteMoving.add(m.g); needs = true;
         break;
       }
@@ -436,7 +496,7 @@
 
   function onDrop(m) {
     const G = groups.get(m.g); if (!G) return;
-    if (m.by !== me || !dragging || dragging.gid !== m.g) { G.x = m.x; G.y = m.y; }
+    if (m.by !== me || !dragging || dragging.gid !== m.g) { G.x = m.x; G.y = m.y; if (m.r !== undefined) G.rot = m.r; }
     G.holder = null; remoteMoving.delete(m.g);
     let into = m.g;
     for (const [from, to] of m.merges) {
@@ -450,7 +510,7 @@
     const fin = groups.get(into);
     let justLocked = false;
     if (m.fin && fin && m.fin[0] === into) {
-      fin.x = m.fin[1]; fin.y = m.fin[2];
+      fin.x = m.fin[1]; fin.y = m.fin[2]; if (m.fin[4] !== undefined) fin.rot = m.fin[4];
       if (m.fin[3] === 1) { justLocked = true; fin.locked = true; }
     }
     if (justLocked) {
@@ -487,7 +547,8 @@
     const arr = [...players.values()].sort((a, b) => (b.id === me) - (a.id === me));
     arr.slice(0, 6).forEach((p) => {
       const d = document.createElement('div'); d.className = 'av' + (p.id === me ? ' me' : '') + (p.role ? ' host' : '');
-      d.style.background = PCOL[p.color % 12]; d.textContent = (p.name[0] || '?').toUpperCase(); d.title = p.name + (p.id === me ? ' (ты)' : '') + (p.role ? ', ' + ROLE[p.role].toLowerCase() : '');
+      d.style.background = colorOf(p); d.textContent = (p.name[0] || '?').toUpperCase();
+      if (p.avatar) { d.style.backgroundImage = `url(${p.avatar})`; d.style.backgroundSize = 'cover'; d.textContent = ''; d.style.borderColor = colorOf(p); } d.title = p.name + (p.id === me ? ' (ты)' : '') + (p.role ? ', ' + ROLE[p.role].toLowerCase() : '');
       d.addEventListener('click', () => togglePop('pop-people'));
       box.appendChild(d);
     });
@@ -509,8 +570,11 @@
     const list = [...players.values()].sort((a, b) => ((b.role === 'owner') - (a.role === 'owner')) || (!!b.role - !!a.role));
     for (const p of list) {
       const r = document.createElement('div'); r.className = 'prow';
-      const sw = document.createElement('i'); sw.className = 'sw'; sw.style.background = PCOL[p.color % 12];
-      const b = document.createElement('b'); b.textContent = p.name + (p.id === me ? ' (ты)' : '');
+      const sw = document.createElement('i'); sw.className = 'sw'; sw.style.background = colorOf(p);
+      if (p.avatar) { sw.className = 'sw ava'; sw.style.backgroundImage = `url(${p.avatar})`; sw.style.boxShadow = `0 0 0 2px ${colorOf(p)}`; }
+      const b = document.createElement('b');
+      if (p.login) { const a = document.createElement('a'); a.href = '/u/' + p.login; a.target = '_blank'; a.rel = 'noopener'; a.textContent = p.name; a.title = 'Профиль'; b.appendChild(a); b.append(p.id === me ? ' (ты)' : ''); }
+      else b.textContent = p.name + (p.id === me ? ' (ты)' : '');
       r.append(sw, b);
       if (p.role) { const t = document.createElement('em'); t.className = 'role ' + p.role; t.textContent = ROLE[p.role]; r.appendChild(t); }
       pl.appendChild(r);
@@ -599,20 +663,45 @@
       panning.x = e.clientX; panning.y = e.clientY; needs = true;
     }
   });
+  const canRotate = () => meta && meta.mode === 'real';
+  // поворот группы вокруг точки (px, py) на четверть оборота
+  function turn(G, dir, px, py) {
+    const k = dir > 0 ? 1 : 3;
+    const [dx, dy] = rotv(k, G.x - px, G.y - py);
+    G.x = px + dx; G.y = py + dy; G.rot = ((G.rot || 0) + k) & 3;
+  }
+  // повернуть то, что держим, или кусок под курсором
+  function rotateAt(dir, cx, cy) {
+    if (!canRotate()) { toast('Крутить кусочки можно в режиме «Реализм»'); return; }
+    const [wx, wy] = toWorld(cx, cy);
+    if (dragging) {
+      const G = groups.get(dragging.gid); if (!G) return;
+      turn(G, dir, wx, wy); dragging.ox = wx - G.x; dragging.oy = wy - G.y;
+      writeGroup(G); sfx.turn();
+      send({ t: 'move', g: dragging.gid, x: +G.x.toFixed(4), y: +G.y.toFixed(4), r: G.rot });
+      return;
+    }
+    const p = hitTest(wx, wy); if (p < 0) return;
+    const gid = groupOf[p], G = groups.get(gid);
+    if (G.locked || (G.holder && G.holder !== me)) return;
+    send({ t: 'grab', g: gid });
+    turn(G, dir, wx, wy); toTop(gid); writeGroup(G); sfx.turn();
+    send({ t: 'drop', g: gid, x: +G.x.toFixed(4), y: +G.y.toFixed(4), r: G.rot });
+  }
   function moveDragged(cx, cy) {
     const G = groups.get(dragging.gid); if (!G) { dragging = null; return; }
     const [wx, wy] = toWorld(cx, cy);
     G.x = wx - dragging.ox; G.y = wy - dragging.oy;
     writeGroup(G);
     const now = performance.now();
-    if (now - lastMoveSent > 40) { lastMoveSent = now; send({ t: 'move', g: dragging.gid, x: +G.x.toFixed(4), y: +G.y.toFixed(4) }); }
+    if (now - lastMoveSent > 40) { lastMoveSent = now; send({ t: 'move', g: dragging.gid, x: +G.x.toFixed(4), y: +G.y.toFixed(4), r: G.rot || 0 }); }
   }
   function endPointer(e) {
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinch = null;
     if (dragging && e.pointerId === dragging.pid) {
       const G = groups.get(dragging.gid);
-      if (G) send({ t: 'drop', g: dragging.gid, x: +G.x.toFixed(4), y: +G.y.toFixed(4) });
+      if (G) send({ t: 'drop', g: dragging.gid, x: +G.x.toFixed(4), y: +G.y.toFixed(4), r: G.rot || 0 });
       dragging = null;
     }
     if (panning && e.pointerId === panning.pid) panning = null;
@@ -624,25 +713,51 @@
   board.addEventListener('dblclick', (e) => {
     const [wx, wy] = toWorld(e.clientX, e.clientY);
     if (hitTest(wx, wy) < 0) send({ t: 'ping', x: +wx.toFixed(3), y: +wy.toFixed(3) });
+    else if (S.dblRotate && canRotate()) rotateAt(1, e.clientX, e.clientY);
   });
+  let wheelAcc = 0, wheelT = 0;
   board.addEventListener('wheel', (e) => {
     e.preventDefault();
     const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    // пока держишь кусок в реализме, колесо крутит его, а не масштаб
+    if (dragging && S.wheelRotate && canRotate() && !e.ctrlKey) {
+      wheelAcc += dy; const now = performance.now();
+      if (Math.abs(wheelAcc) >= 40 && now - wheelT > 110) { rotateAt(wheelAcc > 0 ? 1 : -1, e.clientX, e.clientY); wheelAcc = 0; wheelT = now; }
+      return;
+    }
     if (e.ctrlKey || !e.shiftKey) zoomAt(e.clientX, e.clientY, Math.exp(-dy * 0.0015));
     if (dragging && lastPointer) moveDragged(lastPointer.x, lastPointer.y);
   }, { passive: false });
 
+  // клавиши: действие -> код клавиши (e.code, не зависит от раскладки), меняются в настройках
+  const ACTIONS = {
+    hint: 'Подсказка, пока держишь', edges: 'Только края', fit: 'Весь стол', pic: 'Картинка-образец',
+    rotCW: 'Повернуть по часовой', rotCCW: 'Повернуть против часовой', chat: 'Открыть чат',
+    zoomIn: 'Приблизить', zoomOut: 'Отдалить', settings: 'Настройки',
+  };
+  let capture = null; // ждём новую клавишу для действия
   addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT') return;
-    const k = e.key.toLowerCase();
-    if (k === '+' || k === '=') zoomAt(innerWidth / 2, innerHeight / 2, 1.25);
-    else if (k === '-' || k === '_') zoomAt(innerWidth / 2, innerHeight / 2, 0.8);
-    else if (k === 'f' || k === 'а' || k === '0') fit();
-    else if (k === 'e' || k === 'у') $('edges').click();
-    else if (k === 'g' || k === 'п') $('ghost').click();
-    else if (k === 'p' || k === 'з') $('pic').click();
-    else if (k === 'enter') { $('chat').hidden = false; $('chat-btn').setAttribute('aria-pressed', 'true'); $('unread').hidden = true; $('chat-input').focus(); e.preventDefault(); }
+    if (capture) { e.preventDefault(); capture(e); return; }
+    if (e.key === 'Escape') { closePops(); if (document.body.classList.contains('ui-edit')) setEdit(false); return; }
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    const act = Object.keys(S.keys).find((a) => S.keys[a] && S.keys[a] === e.code);
+    if (!act) return;
+    e.preventDefault();
+    const px = lastPointer ? lastPointer.x : innerWidth / 2, py = lastPointer ? lastPointer.y : innerHeight / 2;
+    if (act === 'hint') { if (!hintHeld) { hintHeld = true; needs = true; } }
+    else if (e.repeat) return;
+    else if (act === 'zoomIn') zoomAt(innerWidth / 2, innerHeight / 2, 1.25);
+    else if (act === 'zoomOut') zoomAt(innerWidth / 2, innerHeight / 2, 0.8);
+    else if (act === 'fit') fit();
+    else if (act === 'edges') $('edges').click();
+    else if (act === 'pic') $('pic').click();
+    else if (act === 'rotCW') rotateAt(1, px, py);
+    else if (act === 'rotCCW') rotateAt(-1, px, py);
+    else if (act === 'settings') togglePop('pop-settings');
+    else if (act === 'chat') { $('chat').hidden = false; $('chat-btn').setAttribute('aria-pressed', 'true'); $('unread').hidden = true; $('chat-input').focus(); }
   });
+  addEventListener('keyup', (e) => { if (e.code === S.keys.hint && hintHeld) { hintHeld = false; needs = true; } });
+  addEventListener('blur', () => { if (hintHeld) { hintHeld = false; needs = true; } });
 
   // ---------- кнопки ----------
   $('zin').onclick = () => zoomAt(innerWidth / 2, innerHeight / 2, 1.35);
@@ -666,28 +781,6 @@
   };
   $('ghost').onclick = () => { ghost = !ghost; $('ghost').setAttribute('aria-pressed', ghost); needs = true; };
   $('pic').onclick = () => { const h = !$('preview').hidden; $('preview').hidden = h; $('pic').setAttribute('aria-pressed', !h); if (!h) closePops(); };
-  function applyBg() {
-    needs = true;
-    document.querySelectorAll('#bg-list button').forEach((b, i) => b.setAttribute('aria-pressed', i === bgIdx));
-  }
-  BGS.forEach((b, i) => {
-    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'swatch'; btn.title = b.name; btn.setAttribute('aria-label', 'Стол: ' + b.name);
-    btn.style.background = `linear-gradient(135deg, ${b.bg} 50%, ${b.board} 50%)`;
-    btn.onclick = () => { bgIdx = i; store.set('pa_bg', i); applyBg(); };
-    $('bg-list').appendChild(btn);
-  });
-  applyBg();
-  // настройки
-  const volIn = $('set-vol');
-  volIn.value = Math.round(S.vol * 100);
-  const volText = () => { $('set-vol-val').textContent = S.vol ? Math.round(S.vol * 100) + '%' : 'выключен'; };
-  volText();
-  volIn.addEventListener('input', () => { unlockAudio(); S.vol = volIn.value / 100; store.set('pa_vol', S.vol); volText(); sfx.setVolume(); });
-  volIn.addEventListener('change', () => sfx.snap(true));
-  [['set-others', 'others', 'pa_snd_others'], ['set-cursors', 'cursors', 'pa_cursors'], ['set-names', 'names', 'pa_names'], ['set-chat', 'chatToasts', 'pa_chat_toasts']].forEach(([id, key, sk]) => {
-    const el = $(id); el.checked = S[key];
-    el.addEventListener('change', () => { S[key] = el.checked; store.set(sk, el.checked ? '1' : '0'); needs = true; });
-  });
   $('set-btn').onclick = () => togglePop('pop-settings');
   $('chat-btn').onclick = () => { const h = !$('chat').hidden; $('chat').hidden = h; $('chat-btn').setAttribute('aria-pressed', !h); if (!h) { $('unread').hidden = true; $('chat-input').focus(); } };
   $('chat-form').addEventListener('submit', (e) => { e.preventDefault(); const t = $('chat-input').value.trim(); if (t) send({ t: 'chat', text: t }); $('chat-input').value = ''; });
@@ -714,7 +807,7 @@
   // ---------- чат и тосты ----------
   function addMsg(m) {
     const d = document.createElement('div'); d.className = 'm';
-    const b = document.createElement('b'); b.textContent = m.name; b.style.color = PCOL[m.color % 12];
+    const b = document.createElement('b'); b.textContent = m.name; b.style.color = colorOf(m);
     const s = document.createElement('span'); s.textContent = m.text;
     d.append(b, s); pushMsg(d);
     if ($('chat').hidden) { $('unread').hidden = false; if (m.id !== me && S.chatToasts) toast(m.name + ': ' + m.text); }
@@ -786,6 +879,7 @@
       snap(mine) { if (!ok(mine)) return; const t = actx.currentTime, k = mine ? 1 : 0.45; knock(t, 900 * jit(), 1.4, 0.8 * k, 0.035, 120 * jit()); },
       lock(mine) { if (!ok(mine)) return; const t = actx.currentTime, k = mine ? 1 : 0.45; knock(t, 700 * jit(), 1.2, 0.7 * k, 0.04, 95); knock(t + 0.055, 1500 * jit(), 2, 0.35 * k, 0.02, 0); ring(t + 0.055, 1180 * jit(), 0.05 * k, 0.5); },
       chat() { if (!ok(false)) return; knock(actx.currentTime, 3200, 3, 0.25, 0.012, 0); },
+      turn() { if (!ok(true)) return; knock(actx.currentTime, 1900, 2.5, 0.22, 0.018, 0); },
       ping(mine) { if (!ok(mine)) return; ring(actx.currentTime, 660, 0.09, 0.9); },
       done() { if (!ok(true)) return; const t = actx.currentTime; [[0, 220], [0.14, 330], [0.28, 440], [0.42, 587]].forEach(([dt, f]) => ring(t + dt, f, 0.08, 1.8)); },
     };
@@ -838,6 +932,7 @@
 
   function draw(now) {
     gl.viewport(0, 0, W, H);
+    bgIdx = Math.max(0, Math.min(BGS.length - 1, S.bg | 0));
     const bg = hex2rgb(BGS[bgIdx].bg);
     gl.clearColor(bg[0], bg[1], bg[2], 1); gl.clear(gl.COLOR_BUFFER_BIT);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -845,7 +940,7 @@
     gl.disable(gl.BLEND);
     gl.useProgram(B.p); unbindPieces(); bindQuad();
     gl.uniform2f(B.u.uCam, cam.x, cam.y); gl.uniform1f(B.u.uZoom, cam.z); gl.uniform2f(B.u.uRes, W, H);
-    gl.uniform4f(B.u.uRect, 0, 0, cols, rows); gl.uniform3fv(B.u.uBoard, hex2rgb(BGS[bgIdx].board)); gl.uniform1f(B.u.uGhost, ghost ? 0.22 : 0);
+    gl.uniform4f(B.u.uRect, 0, 0, cols, rows); gl.uniform3fv(B.u.uBoard, hex2rgb(BGS[bgIdx].board)); gl.uniform1f(B.u.uGhost, ghost || hintHeld ? S.hint : 0);
     gl.uniform1i(B.u.uTex, 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     // кусочки
@@ -857,7 +952,10 @@
     gl.uniform2f(P.u.uCam, cam.x, cam.y); gl.uniform1f(P.u.uZoom, cam.z); gl.uniform2f(P.u.uRes, W, H); gl.uniform2f(P.u.uGrid, cols, rows);
     gl.uniform1i(P.u.uTex, 0);
     const colors = new Float32Array(13 * 3);
-    PCOL.forEach((h, i) => colors.set(hex2rgb(h), i * 3)); colors.set([1, 1, 1], 36);
+    PCOL.forEach((h, i) => colors.set(hex2rgb(h), i * 3));
+    for (const pl of players.values()) colors.set(hex2rgb(colorOf(pl)), ((pl.slot || 0) % 12) * 3);
+    colors.set([1, 1, 1], 36);
+    gl.uniform1f(P.u.uStyle, STYLE[S.texture] !== undefined ? STYLE[S.texture] : 1);
     gl.uniform3fv(P.u.uColors, colors);
     bindPieces();
     drawInstanced(N);
@@ -870,14 +968,14 @@
     octx.clearRect(0, 0, W, H);
     const sx = (x) => (x - cam.x) * cam.z, sy = (y) => (y - cam.y) * cam.z;
     // рамка поля
-    const light = bgIdx === 3;
+    const light = BGS[bgIdx].name === 'Бумага';
     octx.strokeStyle = light ? '#0000004d' : '#ffffff40'; octx.lineWidth = 1.5 * dpr; octx.setLineDash([8 * dpr, 6 * dpr]);
     octx.strokeRect(sx(0), sy(0), cols * cam.z, rows * cam.z); octx.setLineDash([]);
     // отметки
     for (let i = pings.length - 1; i >= 0; i--) {
       const pg = pings[i], age = (now - pg.t) / 1600;
       if (age > 1) { pings.splice(i, 1); continue; }
-      const pl = players.get(pg.id), col = pl ? PCOL[pl.color % 12] : '#fff';
+      const pl = players.get(pg.id), col = pl ? colorOf(pl) : '#fff';
       octx.strokeStyle = col; octx.globalAlpha = 1 - age; octx.lineWidth = 3 * dpr;
       for (const k of [0, 0.3]) { const a = Math.max(0, age - k); octx.beginPath(); octx.arc(sx(pg.x), sy(pg.y), (10 + a * 60) * dpr, 0, Math.PI * 2); octx.stroke(); }
       octx.globalAlpha = 1;
@@ -887,14 +985,14 @@
     for (const [id, c] of cursors) {
       const pl = players.get(id); if (!pl || id === me || !S.cursors) continue;
       const age = now - c.t; if (age > 12000) continue;
-      const x = sx(c.x), y = sy(c.y), col = PCOL[pl.color % 12];
+      const x = sx(c.x), y = sy(c.y), col = colorOf(pl), cz = S.cursorSize * dpr;
       octx.globalAlpha = age > 9000 ? 1 - (age - 9000) / 3000 : 1;
       octx.fillStyle = col; octx.strokeStyle = '#0008'; octx.lineWidth = 1.2 * dpr;
-      octx.beginPath(); octx.moveTo(x, y); octx.lineTo(x + 4 * dpr, y + 16 * dpr); octx.lineTo(x + 7.5 * dpr, y + 9.5 * dpr); octx.lineTo(x + 14 * dpr, y + 8 * dpr); octx.closePath(); octx.fill(); octx.stroke();
+      octx.beginPath(); octx.moveTo(x, y); octx.lineTo(x + 4 * cz, y + 16 * cz); octx.lineTo(x + 7.5 * cz, y + 9.5 * cz); octx.lineTo(x + 14 * cz, y + 8 * cz); octx.closePath(); octx.fill(); octx.stroke();
       if (S.names) {
         const tw = octx.measureText(pl.name).width;
-        octx.fillRect(x + 12 * dpr, y + 14 * dpr, tw + 12 * dpr, 18 * dpr);
-        octx.fillStyle = '#111'; octx.fillText(pl.name, x + 18 * dpr, y + 27 * dpr);
+        octx.fillRect(x + 12 * cz, y + 14 * cz, tw + 12 * dpr, 18 * dpr);
+        octx.fillStyle = '#111'; octx.fillText(pl.name, x + 12 * cz + 6 * dpr, y + 14 * cz + 13 * dpr);
       }
       octx.globalAlpha = 1;
     }
@@ -919,8 +1017,14 @@
     $('preview-img').src = '/img/' + info.image;
     texPromise = loadTexture('/img/' + info.image);
     texPromise.catch((e) => { $('load-text').textContent = e.message; });
+    // аккаунт: ник, цвет и настройки из профиля, имя спрашивать не нужно
+    try { const r = await fetch('/api/me', { cache: 'no-store' }); account = (await r.json()).user; } catch (e) {}
+    if (account) { myName = account.nick; if (account.settings) S = loadSettings(account.settings); }
+    applySettings();
     const go = () => { $('ov-name').hidden = true; $('ov-load').hidden = false; $('load-text').textContent = `Раскладываем ${fmt(info.pieces)} ${plural(info.pieces, 'кусочек', 'кусочка', 'кусочков')}…`; connect(); };
     if (!myName) {
+      $('name-login').hidden = false;
+      $('name-login-a').href = '/profile?next=' + encodeURIComponent(location.pathname);
       $('ov-load').hidden = true; $('ov-name').hidden = false;
       $('name-thumb').src = '/img/' + info.thumb;
       $('name-title').textContent = info.name;
@@ -931,5 +1035,13 @@
     setTimeout(() => { $('help').hidden = true; store.set('pa_help_seen', '1'); }, 15000);
     requestAnimationFrame(frame);
   }
+  // ---------- панель настроек и раскладка интерфейса ----------
+  ROOMUI(window.__roomApi = {
+    get S() { return S; }, set S(v) { S = v; }, DEF, BGS, ACTIONS, sfx, unlockAudio, saveSettings, toast, closePops,
+    redraw: () => { needs = true; }, rewriteAll: () => { for (const G of groups.values()) writeGroup(G); },
+    startCapture: (fn) => { capture = fn; }, stopCapture: () => { capture = null; }, isAccount: () => !!account,
+  });
+  function applySettings() { window.__roomApi.apply(); }
+  function setEdit(on) { window.__roomApi.setEdit(on); }
   start();
 })();

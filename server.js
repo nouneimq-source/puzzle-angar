@@ -15,6 +15,10 @@ const IMG_DIR = path.join(DATA, 'images');
 fs.mkdirSync(ROOMS_DIR, { recursive: true });
 fs.mkdirSync(IMG_DIR, { recursive: true });
 
+const acc = require('./accounts')(DATA);
+// основной сайт; старый адрес на Render отправляет сюда, чтобы аккаунты и комнаты были в одном месте
+const MAIN_SITE = process.env.MAIN_SITE || 'https://puzzle-angar-chisa.msk1.amvera.tech';
+
 const MAX_PIECES = 100000;
 const MIN_PIECES = 6;
 const SNAP = 0.26; // допуск стыковки в долях кусочка
@@ -31,6 +35,16 @@ for (const f of fs.readdirSync(ROOMS_DIR)) {
 function rnd(seed) { // mulberry32
   let a = seed >>> 0;
   return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+
+// поворот вектора на k четвертей по часовой (экранные координаты, y вниз)
+function rotv(k, x, y) { k &= 3; return k === 0 ? [x, y] : k === 1 ? [-y, x] : k === 2 ? [-x, -y] : [y, -x]; }
+// смещение левого верхнего угла повёрнутого единичного квадрата
+const BOXMIN = [[0, 0], [-1, 0], [-1, -1], [0, -1]];
+// начало решётки группы, при котором кусочек p с поворотом k встанет в клетку (px, py)
+function originFor(p, cols, k, px, py) {
+  const [ox, oy] = rotv(k, p % cols, (p / cols) | 0);
+  return [px - BOXMIN[k & 3][0] - ox, py - BOXMIN[k & 3][1] - oy];
 }
 
 function scatter(cols, rows, seed) {
@@ -66,23 +80,25 @@ class Room {
     this.saveTimer = null;
     if (state) {
       for (let p = 0; p < N; p++) this.groupOf[p] = state.groupOf[p];
-      const st = state.v === 2 ? 4 : 3;
-      for (let i = 0; i < state.groups.length; i += st) this.groups.set(state.groups[i], { x: state.groups[i + 1], y: state.groups[i + 2], pieces: [], holder: null, locked: st === 4 && state.groups[i + 3] === 1 });
+      const st = state.v === 3 ? 5 : state.v === 2 ? 4 : 3;
+      for (let i = 0; i < state.groups.length; i += st) this.groups.set(state.groups[i], { x: state.groups[i + 1], y: state.groups[i + 2], pieces: [], holder: null, locked: st >= 4 && state.groups[i + 3] === 1, rot: st === 5 ? state.groups[i + 4] & 3 : 0 });
       for (let p = 0; p < N; p++) this.groups.get(this.groupOf[p]).pieces.push(p);
     } else {
       const pos = scatter(meta.cols, meta.rows, meta.seed);
+      const R = rnd(meta.seed ^ 0x5bd1e995);
       for (let p = 0; p < N; p++) {
-        const c = p % meta.cols, r = (p / meta.cols) | 0;
         this.groupOf[p] = p;
-        // x,y группы = положение клетки (0,0) решётки этой группы
-        this.groups.set(p, { x: pos[p * 2] - c, y: pos[p * 2 + 1] - r, pieces: [p], holder: null, locked: false });
+        // x,y группы = положение клетки (0,0) её решётки; в реализме кусочки лежат повёрнутыми
+        const k = meta.rot ? (R() * 4) | 0 : 0;
+        const [x, y] = originFor(p, meta.cols, k, pos[p * 2], pos[p * 2 + 1]);
+        this.groups.set(p, { x, y, pieces: [p], holder: null, locked: false, rot: k });
       }
     }
   }
   serialize() {
     const g = [];
-    for (const [id, G] of this.groups) g.push(id, +G.x.toFixed(4), +G.y.toFixed(4), G.locked ? 1 : 0);
-    return { v: 2, groupOf: Array.from(this.groupOf), groups: g };
+    for (const [id, G] of this.groups) g.push(id, +G.x.toFixed(4), +G.y.toFixed(4), G.locked ? 1 : 0, G.rot || 0);
+    return { v: 3, groupOf: Array.from(this.groupOf), groups: g };
   }
   // «Разложить»: одиночные свободные кусочки встают ровными рядами вокруг поля, края — ближе к полю
   arrange() {
@@ -94,7 +110,8 @@ class Room {
     for (const [gid, G] of this.groups) {
       if (G.pieces.length === 1 && !G.holder && !G.locked) { singles.push(gid); continue; }
       for (const p of G.pieces) {
-        const px = G.x + (p % cols), py = G.y + ((p / cols) | 0);
+        const [ox, oy] = rotv(G.rot || 0, p % cols, (p / cols) | 0);
+        const px = G.x + ox + BOXMIN[(G.rot || 0) & 3][0], py = G.y + oy + BOXMIN[(G.rot || 0) & 3][1];
         for (let i = Math.floor((px - 0.45) / cell); i <= Math.floor((px + 1.45) / cell); i++)
           for (let j = Math.floor((py - 0.45) / cell); j <= Math.floor((py + 1.45) / cell); j++) occ.add(key(i, j));
       }
@@ -121,9 +138,10 @@ class Room {
     }
     const out = [];
     singles.forEach((gid, k) => {
-      const G = this.groups.get(gid), c = gid % cols, r = (gid / cols) | 0;
+      const G = this.groups.get(gid);
       const [x, y] = cells[k];
-      G.x = +(x + (cell - 1) / 2 - c).toFixed(4); G.y = +(y + (cell - 1) / 2 - r).toFixed(4);
+      const [gx, gy] = originFor(gid, cols, G.rot || 0, x + (cell - 1) / 2, y + (cell - 1) / 2);
+      G.x = +gx.toFixed(4); G.y = +gy.toFixed(4);
       out.push(gid, G.x, G.y);
     });
     return out;
@@ -152,7 +170,7 @@ class Room {
     return this.meta.cohosts && this.meta.cohosts[uid] ? 'cohost' : null;
   }
   players() {
-    return [...this.clients.values()].filter(p => p.ready).map(p => ({ id: p.id, name: p.name, color: p.color, role: this.role(p.uid) }));
+    return [...this.clients.values()].filter(p => p.ready).map(p => ({ id: p.id, name: p.name, color: p.color, slot: p.slot, role: this.role(p.uid), avatar: p.user && p.user.avatar ? '/avatar/' + p.user.avatar : null, login: p.user ? p.user.login : null }));
   }
   byId(id) { for (const [ws, p] of this.clients) if (p.id === id && p.ready) return [ws, p]; return [null, null]; }
   roomInfo() { return { t: 'room', max: this.meta.maxPlayers || 0 }; }
@@ -175,7 +193,7 @@ class Room {
           if (h === cur) continue;
           const H = this.groups.get(h);
           if (H.holder) continue;
-          if (Math.abs(H.x - G.x) < SNAP && Math.abs(H.y - G.y) < SNAP) {
+          if ((H.rot || 0) === (G.rot || 0) && Math.abs(H.x - G.x) < SNAP && Math.abs(H.y - G.y) < SNAP) {
             // зафиксированная на поле группа всегда остаётся на месте
             const bigId = H.locked !== G.locked ? (H.locked ? h : cur) : (H.pieces.length >= G.pieces.length ? h : cur);
             const smallId = bigId === h ? cur : h;
@@ -193,10 +211,10 @@ class Room {
     // обычный режим: кусок на своём месте фиксируется
     const F = this.groups.get(cur);
     let locked = false;
-    if (this.meta.mode === 'normal' && !F.locked && Math.abs(F.x) < SNAP && Math.abs(F.y) < SNAP) {
+    if (this.meta.mode === 'normal' && !F.locked && !F.rot && Math.abs(F.x) < SNAP && Math.abs(F.y) < SNAP) {
       F.x = 0; F.y = 0; F.locked = true; locked = true;
     }
-    return { merges, gid: cur, locked, fin: [cur, F.x, F.y, F.locked ? 1 : 0] };
+    return { merges, gid: cur, locked, fin: [cur, F.x, F.y, F.locked ? 1 : 0, F.rot || 0] };
   }
 }
 
@@ -260,13 +278,21 @@ const server = http.createServer(async (req, res) => {
   let url, p;
   try { url = new URL(req.url, 'http://x'); p = decodeURIComponent(url.pathname); }
   catch (e) { res.writeHead(400); return res.end(); } // кривой адрес раньше ронял весь сервер
+  // старый адрес на Render: переводим на основной сайт
+  const host = String(req.headers.host || '');
+  if (/\.onrender\.com$/.test(host) && p !== '/api/rooms') { res.writeHead(301, { Location: MAIN_SITE + req.url }); return res.end(); }
   try {
     if (p.startsWith('/poll/')) return await handlePoll(req, res, p, url);
+    if (await acc.handle(req, res, p, { json, readBody })) return;
+    let am;
+    if ((am = /^\/avatar\/([a-f0-9]{12}-[a-f0-9]{8}\.(?:jpg|png|webp))$/.exec(p))) return sendFile(res, path.join(acc.AV_DIR, am[1]), true);
+    if (p === '/profile' || /^\/u\/[a-z0-9_]{3,20}\/?$/.test(p)) return sendFile(res, path.join(PUB, 'profile.html'));
     if (p === '/api/rooms' && req.method === 'GET') {
       return json(res, 200, [...metas.values()].map(publicMeta).sort((a, b) => (b.online - a.online) || (b.updated - a.updated)));
     }
     if (p === '/api/rooms' && req.method === 'POST') {
       const body = JSON.parse((await readBody(req, 60 * 1024 * 1024)).toString('utf8'));
+      const user = acc.userFromReq(req);
       const cols = body.cols | 0, rows = body.rows | 0;
       if (cols < 2 || rows < 2 || cols * rows < MIN_PIECES || cols * rows > MAX_PIECES) return json(res, 400, { error: 'Число кусочков должно быть от 6 до 100 000' });
       const img = decodeImage(body.image), th = decodeImage(body.thumb);
@@ -274,9 +300,10 @@ const server = http.createServer(async (req, res) => {
       const id = crypto.randomBytes(4).toString('hex');
       fs.writeFileSync(path.join(IMG_DIR, id + '.' + img.ext), img.buf);
       fs.writeFileSync(path.join(IMG_DIR, id + '-t.' + th.ext), th.buf);
-      const meta = { id, name: String(body.name || 'Пазл').slice(0, 60), cols, rows, seed: crypto.randomBytes(4).readUInt32LE(0), image: id + '.' + img.ext, thumb: id + '-t.' + th.ext, kind: KINDS.includes(body.kind) ? body.kind : 'upload', mode: body.mode === 'real' ? 'real' : 'normal', created: Date.now(), updated: Date.now(), progress: 0, stats: {}, key: crypto.randomBytes(16).toString('hex'), owner: cleanUid(body.uid), cohosts: {}, maxPlayers: 0 };
+      const meta = { id, name: String(body.name || 'Пазл').slice(0, 60), cols, rows, seed: crypto.randomBytes(4).readUInt32LE(0), image: id + '.' + img.ext, thumb: id + '-t.' + th.ext, kind: KINDS.includes(body.kind) ? body.kind : 'upload', mode: body.mode === 'real' ? 'real' : 'normal', created: Date.now(), updated: Date.now(), progress: 0, stats: {}, key: crypto.randomBytes(16).toString('hex'), owner: user ? user.key : cleanUid(body.uid), cohosts: {}, maxPlayers: 0, rot: body.mode === 'real' };
       metas.set(id, meta);
       writeMeta(meta);
+      if (user) acc.rememberRoom(user, id, true);
       return json(res, 200, { id, key: meta.key }); // ключ удаления знает только создатель
     }
     let m;
@@ -284,7 +311,9 @@ const server = http.createServer(async (req, res) => {
       const meta = metas.get(m[1]);
       if (!meta) return json(res, 404, { error: 'Комната не найдена' });
       if (req.method === 'DELETE') {
-        if (meta.key && !sameKey(req.headers['x-room-key'], meta.key)) return json(res, 403, { error: 'Удалить комнату может только тот, кто её создал' });
+        const du = acc.userFromReq(req);
+        const byOwner = du && meta.owner && meta.owner === du.key; // создатель с аккаунтом — с любого устройства
+        if (meta.key && !byOwner && !sameKey(req.headers['x-room-key'], meta.key)) return json(res, 403, { error: 'Удалить комнату может только тот, кто её создал' });
         const room = live.get(meta.id);
         if (room) { room.broadcast({ t: 'deleted' }); for (const ws of room.clients.keys()) ws.close(); live.delete(meta.id); if (room.saveTimer) clearTimeout(room.saveTimer); }
         metas.delete(meta.id);
@@ -302,6 +331,8 @@ const server = http.createServer(async (req, res) => {
     // нейросеть и модели лежат под версионными путями, их можно кэшировать навсегда
     return sendFile(res, file, /^\/(vendor|models)\//.test(p));
   } catch (e) {
+    if (e.code === 415) return json(res, 415, { error: 'Нужен JSON' });
+    if (e instanceof SyntaxError) return json(res, 400, { error: 'Кривой запрос' });
     console.error(e);
     json(res, e.message === 'too_big' ? 413 : 500, { error: e.message === 'too_big' ? 'Файл слишком большой' : 'Ошибка сервера' });
   }
@@ -315,7 +346,7 @@ wss.on('connection', (ws, req) => {
   let url; try { url = new URL(req.url, 'http://x'); } catch (e) { return ws.close(); }
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
-  attach(ws, url.searchParams.get('room') || '');
+  attach(ws, url.searchParams.get('room') || '', acc.userFromReq(req));
 });
 // проверочные сигналы: VPN и прокси рвут «молчащие» соединения, а мёртвые мы закрываем сами
 setInterval(() => {
@@ -362,7 +393,7 @@ async function handlePoll(req, res, p, url) {
     const rid = url.searchParams.get('room') || '';
     if (!metas.has(rid)) return json(res, 404, { error: 'Комната не найдена' });
     const c = new PollConn();
-    attach(c, rid);
+    attach(c, rid, acc.userFromReq(req));
     return json(res, 200, { cid: c.id });
   }
   const c = polls.get(url.searchParams.get('cid') || '');
@@ -385,13 +416,14 @@ async function handlePoll(req, res, p, url) {
 }
 
 // Подключение игрока к комнате. conn — WebSocket или PollConn с тем же интерфейсом.
-function attach(ws, roomId) {
+function attach(ws, roomId, user) {
   const room = getRoom(roomId);
   if (!room) { ws.send(JSON.stringify({ t: 'error', error: 'Комната не найдена' })); return ws.close(); }
-  const used = new Set([...room.clients.values()].map(p => p.color));
-  let color = 0; while (used.has(color) && color < COLORS - 1) color++;
+  // слот: номер игрока в комнате (0–11) для подсветки; цвет: свой из аккаунта или из палитры по слоту
+  const used = new Set([...room.clients.values()].map(p => p.slot));
+  let slot = 0; while (used.has(slot) && slot < COLORS - 1) slot++;
   // ready: игрок прошёл проверку (кик, лимит) в hello. До этого он ничего не может делать.
-  const player = { id: crypto.randomBytes(3).toString('hex'), name: 'Гость', color, lastMove: 0, uid: null, ready: false };
+  const player = { id: crypto.randomBytes(3).toString('hex'), name: 'Гость', slot, color: user ? user.color : acc.PALETTE[slot % acc.PALETTE.length], lastMove: 0, uid: null, ready: false, user: user || null };
   room.clients.set(ws, player);
   const refuse = (error) => { ws.send(JSON.stringify({ t: 'error', error })); ws.close(); };
   const sys = (text) => room.broadcast({ t: 'sys', text });
@@ -413,8 +445,9 @@ function attach(ws, roomId) {
     switch (msg.t) {
       case 'hello': {
         if (player.ready) return;
-        player.name = String(msg.name || 'Гость').replace(/\s+/g, ' ').trim().slice(0, 24) || 'Гость';
-        player.uid = cleanUid(msg.uid);
+        // у аккаунта ник и ключ хоста берутся из профиля, у гостя — из того, что прислал браузер
+        player.name = user ? user.nick : (String(msg.name || 'Гость').replace(/\s+/g, ' ').trim().slice(0, 24) || 'Гость');
+        player.uid = user ? user.key : cleanUid(msg.uid);
         const meta = room.meta;
         // старые комнаты без хоста: хостом становится первый, кто зашёл
         if (!meta.owner && player.uid) { meta.owner = player.uid; meta.cohosts = meta.cohosts || {}; writeMeta(meta); }
@@ -424,6 +457,11 @@ function attach(ws, roomId) {
         const inside = [...room.clients.values()].filter(p => p.ready).length;
         if (max && inside >= max && !isHost()) return refuse(`Комната заполнена: хост пустил не больше ${max} человек.`);
         player.ready = true;
+        if (user) {
+          const prev = (user.rooms || []).find(r => r.id === meta.id);
+          if (!prev || !prev.joined) acc.playedRoom(user);
+          acc.rememberRoom(user, meta.id, meta.owner === user.key, true);
+        }
         const holders = [];
         for (const [gid, G] of room.groups) if (G.holder) holders.push(gid, G.holder);
         ws.send(JSON.stringify({ t: 'init', you: player.id, meta: publicMeta(meta), seed: meta.seed, state: room.serialize(), holders, players: room.players(), stats: meta.stats || {} }));
@@ -493,23 +531,32 @@ function attach(ws, roomId) {
         const G = room.groups.get(msg.g);
         if (!G || G.holder !== player.id || !isFinite(msg.x) || !isFinite(msg.y)) return;
         G.x = +msg.x; G.y = +msg.y;
-        room.broadcast({ t: 'move', g: msg.g, x: G.x, y: G.y }, ws);
+        if (room.meta.mode === 'real' && Number.isInteger(msg.r)) G.rot = msg.r & 3;
+        room.broadcast({ t: 'move', g: msg.g, x: G.x, y: G.y, r: G.rot || 0 }, ws);
         break;
       }
       case 'drop': {
         const G = room.groups.get(msg.g);
         if (!G || G.holder !== player.id) return;
         if (isFinite(msg.x) && isFinite(msg.y)) { G.x = +msg.x; G.y = +msg.y; }
+        if (room.meta.mode === 'real' && Number.isInteger(msg.r)) G.rot = msg.r & 3;
         G.holder = null;
         const r = room.snap(msg.g);
         const pts = r.merges.length + (r.locked ? 1 : 0);
         if (pts) {
           room.meta.stats = room.meta.stats || {};
           room.meta.stats[player.name] = (room.meta.stats[player.name] || 0) + pts;
+          if (user) acc.addPieces(user, pts);
         }
-        room.broadcast({ t: 'drop', g: msg.g, x: G.x, y: G.y, merges: r.merges, fin: r.fin, by: player.id, stats: pts ? room.meta.stats : undefined });
+        room.broadcast({ t: 'drop', g: msg.g, x: G.x, y: G.y, r: G.rot || 0, merges: r.merges, fin: r.fin, by: player.id, stats: pts ? room.meta.stats : undefined });
         if (r.merges.length && room.groups.size === 1 && !room.meta.completedAt) {
           room.meta.completedAt = Date.now();
+          // в историю каждого игрока с аккаунтом, кто был в комнате в этот момент
+          const done = new Set();
+          for (const pl of room.clients.values()) if (pl.ready && pl.user && !done.has(pl.user.id)) {
+            done.add(pl.user.id);
+            acc.finishPuzzle(pl.user, { room: room.meta.id, name: room.meta.name, pieces: room.N, thumb: room.meta.thumb, at: room.meta.completedAt, mine: room.meta.stats[pl.name] || 0 });
+          }
           room.broadcast({ t: 'done', at: room.meta.completedAt, stats: room.meta.stats });
           room.save();
         } else room.scheduleSave();
@@ -554,7 +601,7 @@ function attach(ws, roomId) {
   });
 }
 
-function saveAll() { for (const r of live.values()) try { r.save(); } catch (e) {} }
+function saveAll() { for (const r of live.values()) try { r.save(); } catch (e) {} try { acc.flush(); } catch (e) {} }
 process.on('SIGINT', () => { saveAll(); process.exit(0); });
 process.on('SIGTERM', () => { saveAll(); process.exit(0); });
 

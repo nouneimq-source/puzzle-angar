@@ -73,3 +73,10 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; m
 }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* маленькие кнопки действий (панели, профиль) */
+.pact { padding: 4px 8px; border-radius: 2px; border: 1px solid var(--line); background: var(--bg-2); color: var(--fg); cursor: pointer; font: 600 12px var(--font-body); }
+.pact:hover { border-color: var(--accent); }
+.pact.danger { color: var(--bad); }
+.pact.danger:hover { border-color: var(--bad); }
+.pact.armed { background: var(--bad); border-color: var(--bad); color: #fff; }
